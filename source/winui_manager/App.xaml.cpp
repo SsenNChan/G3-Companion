@@ -48,6 +48,7 @@ namespace winrt::G3Companion::implementation
         deviceController=std::make_unique<DeviceController>();
         main->SetApplyHandler([this](auto const& draft,auto const& baseline,auto mode){deviceController->Apply(draft,baseline,mode);});
         main->SetRefreshHandler([this](){deviceController->Refresh();});
+        main->SetMacroViewHandler([this](bool active){deviceController->SetMacroViewActive(active);});
         main->SetCloseHandler([this](){ManagerWindowSize::Save(windowSize);deviceController->Stop();});
         HWND hwnd=nullptr;check_hresult(window.as<::IWindowNative>()->get_WindowHandle(&hwnd));
         Monitoring::Paths monitoringPaths;
@@ -57,12 +58,7 @@ namespace winrt::G3Companion::implementation
             HRESULT monitorResult=Monitoring::SynchronizeStartup(monitoringPaths);
             if(FAILED(monitorResult))MessageBoxW(hwnd,Localization::Get(Localization::T290),L"G3 Companion",MB_OK|MB_ICONERROR);
         }
-        wchar_t module[32768]{};
-        const DWORD length=GetModuleFileNameW(nullptr,module,ARRAYSIZE(module));
-        check_bool(length && length<ARRAYSIZE(module));
-        windowSize.settingsPath.assign(module,length);
-        windowSize.settingsPath.resize(windowSize.settingsPath.find_last_of(L"\\/")+1);
-        windowSize.settingsPath+=L"settings-0.0.7-alpha.ini";
+        windowSize.settingsPath=monitoringPaths.settings;
         ManagerWindowSize::Load(windowSize);
         if(!SetWindowSubclass(hwnd,ManagerSizing,1,reinterpret_cast<DWORD_PTR>(&windowSize)))throw_last_error();
         MONITORINFO monitor{sizeof(monitor)};

@@ -18,10 +18,41 @@ struct Result {
     Mode state=Mode::Unknown;
     int rawPercent=-1;
     SYSTEMTIME lastRead{};
-    ULONGLONG sampledAtUtc=0;
+    ULONGLONG sampledAtUtc=0,historyRevision=0;
     DWORD error=0;
     bool recorded=true;
     unsigned generation=0;
+};
+class BatteryCache {
+    std::wstring path;
+    int savedPercent=-1;
+    ULONGLONG savedTime=0;
+public:
+    static Result Load(const std::wstring& path){
+        Result result;
+        const int raw=GetPrivateProfileIntW(L"Settings",L"LastRawPercent",-1,path.c_str());
+        wchar_t text[64]{};
+        GetPrivateProfileStringW(L"Settings",L"LastReadingUtc",L"0",text,ARRAYSIZE(text),path.c_str());
+        ULARGE_INTEGER ticks{};ticks.QuadPart=_wcstoui64(text,nullptr,10);
+        FILETIME time{ticks.LowPart,ticks.HighPart};SYSTEMTIME utc{},local{};
+        if(raw>=0&&raw<=100&&ticks.QuadPart&&FileTimeToSystemTime(&time,&utc)&&
+           SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local)){
+            result.rawPercent=raw;result.lastRead=local;result.sampledAtUtc=ticks.QuadPart;
+        }
+        return result;
+    }
+    void Reset(const std::wstring& file,const Result& cached){
+        path=file;savedPercent=cached.rawPercent;savedTime=cached.sampledAtUtc;
+    }
+    void Save(const Result& result){
+        if(result.rawPercent<0||!result.sampledAtUtc||result.sampledAtUtc==savedTime)return;
+        if(result.rawPercent!=savedPercent){
+            if(!WritePrivateProfileStringW(L"Settings",L"LastRawPercent",std::to_wstring(result.rawPercent).c_str(),path.c_str()))return;
+            savedPercent=result.rawPercent;
+        }
+        if(WritePrivateProfileStringW(L"Settings",L"LastReadingUtc",std::to_wstring(result.sampledAtUtc).c_str(),path.c_str()))
+            savedTime=result.sampledAtUtc;
+    }
 };
 using Handle=NativeHandle;
 inline HANDLE stop=nullptr,refresh=nullptr;
@@ -39,6 +70,7 @@ class Recorder {
     bool observed=false;
 public:
     void Reset(const std::wstring& path,const Result& cached){history.Reset(path);lastSample=cached.sampledAtUtc;observed=false;}
+    ULONGLONG HistoryRevision() const {return history.Revision();}
     bool Record(const Result& result){
         const char* names[]={"unknown","wireless","offline","wired","missing","charging","error","awaiting_battery"};
         const char* state=names[static_cast<int>(result.state)];
@@ -58,6 +90,7 @@ public:
     }
 };
 inline Recorder recorder;
+inline BatteryCache batteryCache;
 inline void RecordInput(MouseState::Event event,BYTE value,DWORD count){
     const char* name=event==MouseState::Event::Online?"mouse_online":event==MouseState::Event::Offline?"mouse_offline":event==MouseState::Event::Battery?"battery_report_received":event==MouseState::Event::Power?"power_report_received":nullptr;
     if(name&&ProgramLog::Enabled())ProgramLog::Write(name,"bytes="+std::to_string(count)+";value="+std::to_string(value));
@@ -143,8 +176,10 @@ inline bool Query(HANDLE device,HANDLE queryEvent,const std::array<BYTE,8>& head
     value=bytes[8];error=0;return true;
 }
 inline void Publish(Result result){
-    if(WaitForSingleObject(stop,0)==WAIT_OBJECT_0)return;
+    if(WaitForSingleObject(stop,0)==WAIT_OBJECT_0||result.generation!=generation.load())return;
     result.recorded=recorder.Record(result);
+    result.historyRevision=recorder.HistoryRevision();
+    batteryCache.Save(result);
     auto copy=new(std::nothrow) Result(result);
     if(copy&&!PostMessageW(target,message,0,reinterpret_cast<LPARAM>(copy)))delete copy;
 }
@@ -158,7 +193,8 @@ inline void SetBattery(Result& result,BYTE value){
 }
 inline DWORD RunSession(){
     recorder.Reset(logDirectory,initial);
-    Result result=initial;Handle device,inputEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    Result result=initial;result.generation=generation.load();
+    Handle device,inputEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     if(!inputEvent.value){result.state=Mode::Error;result.error=GetLastError();Publish(result);return 1;}
     Handle queryEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     if(!queryEvent.value){result.state=Mode::Error;result.error=GetLastError();Publish(result);return 1;}

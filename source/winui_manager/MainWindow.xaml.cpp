@@ -93,10 +93,6 @@ namespace winrt::G3Companion::implementation
     {
         InitializeComponent();
         RootGrid().Language(Localization::LanguageTag());
-        ScaleTransform cursorGeometryScale;
-        cursorGeometryScale.ScaleX(1.2);cursorGeometryScale.ScaleY(1.2);
-        cursorGeometryScale.CenterX(10);cursorGeometryScale.CenterY(10);
-        ButtonsCursorIcon().Data().Transform(cursorGeometryScale);
         Title(L"G3 Companion");
         ExtendsContentIntoTitleBar(true);
         AppWindow().TitleBar().PreferredHeightOption(Microsoft::UI::Windowing::TitleBarHeightOption::Standard);
@@ -128,19 +124,14 @@ namespace winrt::G3Companion::implementation
             }
         });
         CreateStageRows();
-        CreateButtonRows();
-        InitializeMacroEditor();
-        InitializeClockCalibration();
-        SYSTEMTIME usageToday{};GetLocalTime(&usageToday);m_usage=BatteryUsage::Empty(usageToday);
-        CreateUsageChart();
-        RenderUsage();
-        m_usageTimer=DispatcherQueue().CreateTimer();m_usageTimer.Interval(std::chrono::minutes(1));
-        m_usageTimer.Tick([weak](auto const&,auto const&){if(auto self=weak.get();self && !self->m_closed)self->RefreshUsage();});
         Navigation().SelectedItem(GeneralItem());
         Populate();
         UpdateBattery();
         UpdateStatusPresentation();
-        RootGrid().ActualThemeChanged([this](FrameworkElement const&, IInspectable const&) { UpdateBackdropTheme(); UpdateBattery(); UpdateStatusPresentation(); UpdateButtonLabels(true); RenderMacroSteps(); });
+        RootGrid().ActualThemeChanged([this](FrameworkElement const&, IInspectable const&) {
+            UpdateBackdropTheme();UpdateBattery();UpdateStatusPresentation();
+            if(m_buttonsPageInitialized){UpdateButtonLabels(true);RenderMacroSteps();}
+        });
         AppWindow().Closing([this](Microsoft::UI::Windowing::AppWindow const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args)
         {
             if (m_allowClose) return;
@@ -160,7 +151,7 @@ namespace winrt::G3Companion::implementation
         Closed([this](IInspectable const&, WindowEventArgs const&)
         {
             m_closed = true;
-            m_usageReader->canceled=true;
+            if(m_usageReader)m_usageReader->canceled=true;
             *m_macroLoadCanceled=true;
             StopMacroRecording();
             StopClockInput();
@@ -168,7 +159,7 @@ namespace winrt::G3Companion::implementation
             if(m_parameterReadFailureDialog)m_parameterReadFailureDialog.Hide();
             if (m_statusAnimation) m_statusAnimation.Stop();
             if (m_completionStatusTimer) m_completionStatusTimer.Stop();
-            if (m_usageTimer) m_usageTimer.Stop();
+            StopUsageTimer();
             if(m_tooltipCreationHook){UnhookWindowsHookEx(m_tooltipCreationHook);m_tooltipCreationHook=nullptr;}
             if (m_closeHandler) m_closeHandler();
         });
@@ -186,6 +177,7 @@ namespace winrt::G3Companion::implementation
         if(s_macroRecorder==this)s_macroRecorder=nullptr;
         if(m_tooltipCreationHook)UnhookWindowsHookEx(m_tooltipCreationHook);
         StopClockInput();
+        StopUsageTimer();
         if(m_windowHandle)RemoveWindowSubclass(m_windowHandle,BackdropWindowProcedure,1);
     }
 
@@ -215,6 +207,7 @@ namespace winrt::G3Companion::implementation
     }
     void MainWindow::SetRefreshHandler(std::function<void()> handler) { m_refreshHandler = std::move(handler); }
     void MainWindow::SetCloseHandler(std::function<void()> handler) { m_closeHandler = std::move(handler); }
+    void MainWindow::SetMacroViewHandler(std::function<void(bool)> handler) {m_macroViewHandler=std::move(handler);}
     void MainWindow::SetStatusMessage(hstring const& text)
     {
         if (text != m_pendingStatus && m_completionStatusTimer) m_completionStatusTimer.Stop();
@@ -429,17 +422,42 @@ namespace winrt::G3Companion::implementation
         auto item = args.SelectedItem().try_as<NavigationViewItem>();
         if (!item) return;
         if((m_macroRecording||m_clockCalibrating)&&item!=ButtonsItem()){Navigation().SelectedItem(ButtonsItem());return;}
-        bool general = item == GeneralItem();
-        bool battery = item == BatteryItem();
-        bool about = item == AboutItem();
+        const bool general=item==GeneralItem(),buttons=item==ButtonsItem(),battery=item==BatteryItem(),about=item==AboutItem();
         PageTitle().Text(general ? Localization::Get(Localization::T012) : battery ? Localization::Get(Localization::T013) : about ? Localization::Get(Localization::T014) : Localization::Get(Localization::T015));
-        if(item==ButtonsItem()&&m_monitoringConfigured)LoadMacroLibrary();
-        AboutPage().Visibility(about ? Visibility::Visible : Visibility::Collapsed);
-        GeneralPage().Visibility(general ? Visibility::Visible : Visibility::Collapsed);
-        ButtonsPage().Visibility(item == ButtonsItem() ? Visibility::Visible : Visibility::Collapsed);
-        BatteryPage().Visibility(battery ? Visibility::Visible : Visibility::Collapsed);
-        if((battery||about) && m_monitoringConfigured)UpdateMonitoringControls();
-        else if(m_usageTimer)m_usageTimer.Stop();
+        if(buttons)InitializeButtonsPage();
+        if(battery)InitializeBatteryPage();
+        GeneralPage().Visibility(general?Visibility::Visible:Visibility::Collapsed);
+        AboutPage().Visibility(about?Visibility::Visible:Visibility::Collapsed);
+        ButtonsPage().Visibility(buttons?Visibility::Visible:Visibility::Collapsed);
+        BatteryPage().Visibility(battery?Visibility::Visible:Visibility::Collapsed);
+        if(m_macroViewHandler)m_macroViewHandler(buttons);
+        if((battery||about)&&m_monitoringConfigured)UpdateMonitoringControls();
+        if(!battery)StopUsageTimer();
+    }
+
+    void MainWindow::InitializeButtonsPage(){
+        if(m_buttonsPageInitialized)return;
+        m_buttonsPageInitialized=true;
+        ScaleTransform cursorGeometryScale;
+        cursorGeometryScale.ScaleX(1.2);cursorGeometryScale.ScaleY(1.2);
+        cursorGeometryScale.CenterX(10);cursorGeometryScale.CenterY(10);
+        ButtonsCursorIcon().Data().Transform(cursorGeometryScale);
+        CreateButtonRows();
+        InitializeMacroEditor();
+        InitializeClockCalibration();
+        if(m_monitoringConfigured)LoadMacroLibrary();
+        UpdateActions();
+    }
+
+    void MainWindow::InitializeBatteryPage(){
+        if(m_usageTimer)return;
+        m_usageReader=std::make_shared<BatteryUsage::Reader>();
+        SYSTEMTIME today{};GetLocalTime(&today);m_usage=BatteryUsage::Empty(today);
+        CreateUsageChart();
+        m_usageTimer=DispatcherQueue().CreateTimer();m_usageTimer.Interval(std::chrono::minutes(1));
+        auto weak=get_weak();
+        m_usageTimer.Tick([weak](auto const&,auto const&){if(auto self=weak.get())self->RefreshUsageIfChanged();});
+        RenderUsage();
     }
     void MainWindow::ConfigureMonitoring(Monitoring::Paths const& paths)
     {
@@ -450,8 +468,12 @@ namespace winrt::G3Companion::implementation
     void MainWindow::UpdateMonitoringControls()
     {
         m_monitoringPopulating=true;
-        if(ProgramLoggingToggle()){ProgramLoggingToggle().IsOn(ProgramLog::Enabled(m_monitoringPaths.settings));ProgramLoggingToggle().IsEnabled(true);}
-        if(!BatteryPage()){m_monitoringPopulating=false;return;}
+        const auto selected=Navigation().SelectedItem();
+        if(selected==AboutItem()&&ProgramLoggingToggle()){
+            ProgramLoggingToggle().IsOn(ProgramLog::Enabled(m_monitoringPaths.settings));
+            ProgramLoggingToggle().IsEnabled(true);
+        }
+        if(selected!=BatteryItem()||!m_usageTimer){m_monitoringPopulating=false;return;}
         auto state=Monitoring::Read(m_monitoringPaths);
         MonitoringToggle().IsOn(state.enabled);
         StartupToggle().IsOn(state.startup);
@@ -466,26 +488,39 @@ namespace winrt::G3Companion::implementation
     }
     bool MainWindow::CanRefreshUsage()
     {
-        return !m_closed && !m_minimized && m_monitoringConfigured && BatteryPage() &&
-            BatteryPage().Visibility()==Visibility::Visible && MonitoringToggle().IsOn();
+        return !m_closed && !m_minimized && m_monitoringConfigured && m_usageTimer &&
+            Navigation().SelectedItem()==BatteryItem() && MonitoringToggle().IsOn();
     }
     void MainWindow::UpdateUsageTimer()
     {
-        if(CanRefreshUsage()){
-            if(m_usageTimer && !m_usageTimer.IsRunning())m_usageTimer.Start();
+        if(!CanRefreshUsage()){StopUsageTimer();return;}
+        if(!m_usageTimer.IsRunning()){
+            m_usageTimer.Start();
             RefreshUsage();
-        }else if(m_usageTimer)m_usageTimer.Stop();
+        }else RefreshUsageIfChanged();
+    }
+    void MainWindow::StopUsageTimer(){
+        if(m_usageTimer&&m_usageTimer.IsRunning())m_usageTimer.Stop();
+        if(m_usageChanges!=INVALID_HANDLE_VALUE){
+            FindCloseChangeNotification(m_usageChanges);m_usageChanges=INVALID_HANDLE_VALUE;
+        }
+    }
+    void MainWindow::RefreshUsageIfChanged(){
+        if(!CanRefreshUsage())return;
+        SYSTEMTIME today{};GetLocalTime(&today);
+        if(m_usageChanges==INVALID_HANDLE_VALUE||m_usage.error||
+            m_usageDay!=LogStorage::DayNumber(today)||WaitForSingleObject(m_usageChanges,0)!=WAIT_TIMEOUT)RefreshUsage();
     }
     void MainWindow::CreateUsageChart()
     {
         for(size_t index=0;index<BatteryUsage::DisplayDays;++index){
             ColumnDefinition barColumn,dateColumn;barColumn.Width(StarLength());dateColumn.Width(StarLength());
             UsageBars().ColumnDefinitions().Append(barColumn);UsageDates().ColumnDefinitions().Append(dateColumn);
-            auto bar=m_usageBars[index];bar.Width(18);bar.CornerRadius(CornerRadius{3,3,3,3});bar.UseLayoutRounding(true);
+            auto bar=m_usageColumns[index].bar=Border();bar.Width(18);bar.CornerRadius(CornerRadius{3,3,3,3});bar.UseLayoutRounding(true);
             bar.HorizontalAlignment(HorizontalAlignment::Center);bar.VerticalAlignment(VerticalAlignment::Bottom);
             bar.Style(RootGrid().Resources().Lookup(box_value(index+1==BatteryUsage::DisplayDays?L"UsageTodayBarStyle":L"UsagePastBarStyle")).as<Style>());
             Grid::SetColumn(bar,static_cast<int>(index));UsageBars().Children().Append(bar);
-            auto label=m_usageDates[index];label.FontSize(11);label.HorizontalAlignment(HorizontalAlignment::Center);
+            auto label=m_usageColumns[index].label=TextBlock();label.FontSize(11);label.HorizontalAlignment(HorizontalAlignment::Center);
             label.Style(RootGrid().Resources().Lookup(box_value(index+1==BatteryUsage::DisplayDays?L"UsageTodayDateStyle":L"UsagePastDateStyle")).as<Style>());
             Grid::SetColumn(label,static_cast<int>(index));UsageDates().Children().Append(label);
         }
@@ -496,7 +531,7 @@ namespace winrt::G3Companion::implementation
     }
     void MainWindow::RenderUsage()
     {
-        if(!BatteryPage() || m_minimized)return;
+        if(!m_usageTimer || m_minimized)return;
         const auto& today=m_usage.days.back();bool ok=m_usage.error==ERROR_SUCCESS;
         UsageAverageValue().Text(ok && m_usage.averageDays?UsagePercent(m_usage.average):L"--");
         UsageTodayValue().Text(ok && today.hasReading?UsagePercent(today.consumed):L"--");
@@ -515,7 +550,7 @@ namespace winrt::G3Companion::implementation
         double chartWidth=UsageBars().ActualWidth(),slotWidth=chartWidth/BatteryUsage::DisplayDays;
         double barWidth=chartWidth>0?std::max(1.0,std::floor(std::min({22.0,slotWidth*0.55,slotWidth-4}))):18;
         for(size_t index=0;index<BatteryUsage::DisplayDays;++index){
-            const auto& day=m_usage.days[index];auto bar=m_usageBars[index];auto label=m_usageDates[index];
+            const auto& day=m_usage.days[index];auto bar=m_usageColumns[index].bar;auto label=m_usageColumns[index].label;
             bar.Width(barWidth);bar.Height(std::max(2.0,160*day.consumed/scale));
             bar.Visibility(ok && day.hasReading?Visibility::Visible:Visibility::Collapsed);
             wchar_t date[20]{};std::swprintf(date,ARRAYSIZE(date),L"%u/%u",static_cast<unsigned>(day.date.wMonth),static_cast<unsigned>(day.date.wDay));
@@ -532,13 +567,23 @@ namespace winrt::G3Companion::implementation
     {
         if(!CanRefreshUsage())return;
         if(m_usageLoading){m_usageReloadRequested=true;return;}
+        auto logs=LogStorage::Path(m_monitoringPaths.directory,L"batteryhistory");
+        if(m_usageChanges!=INVALID_HANDLE_VALUE){
+            const auto wait=WaitForSingleObject(m_usageChanges,0);
+            if(wait!=WAIT_TIMEOUT&&(wait!=WAIT_OBJECT_0||!FindNextChangeNotification(m_usageChanges))){
+                FindCloseChangeNotification(m_usageChanges);m_usageChanges=INVALID_HANDLE_VALUE;
+            }
+        }
+        if(m_usageChanges==INVALID_HANDLE_VALUE)
+            m_usageChanges=FindFirstChangeNotificationW(logs.c_str(),FALSE,FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_LAST_WRITE);
+        SYSTEMTIME today{};GetLocalTime(&today);m_usageDay=LogStorage::DayNumber(today);
         m_usageLoading=true;
-        auto queue=DispatcherQueue();auto weak=get_weak();auto logs=m_monitoringPaths.directory+L"\\batteryhistory";auto reader=m_usageReader;
+        auto queue=DispatcherQueue();auto weak=get_weak();auto reader=m_usageReader;
         try{
-            Windows::System::Threading::ThreadPool::RunAsync([queue,weak,logs,reader](Windows::Foundation::IAsyncAction const&){
+            Windows::System::Threading::ThreadPool::RunAsync([queue,weak,logs=std::move(logs),reader,today](Windows::Foundation::IAsyncAction const&){
                 BatteryUsage::Report usage;
-                try{usage=reader->Read(logs);}
-                catch(...){SYSTEMTIME today{};GetLocalTime(&today);usage=BatteryUsage::Empty(today);usage.error=ERROR_READ_FAULT;}
+                try{usage=reader->Read(logs,today);}
+                catch(...){usage=BatteryUsage::Empty(today);usage.error=ERROR_READ_FAULT;}
                 queue.TryEnqueue([weak,usage]{
                     if(auto self=weak.get();self && !self->m_closed){
                         self->m_usageLoading=false;
@@ -683,10 +728,12 @@ namespace winrt::G3Companion::implementation
         if(ManagerTitleBar().Subtitle()!=editSubtitle)ManagerTitleBar().Subtitle(editSubtitle);
         const bool clockLocked=m_clockCalibrating||m_clockRecoveryPending;
         SettingsEditor().IsEnabled(m_loaded && !m_applying && !m_macroRecording && !clockLocked);
-        ButtonsEditor().IsEnabled(m_loaded && m_buttonsLoaded && !m_applying && !m_macroRecording && !clockLocked);
-        MacroControls().IsEnabled(!m_applying && !clockLocked);
-        const bool clockAvailable=m_loaded && m_buttonsLoaded && !m_applying && !m_macroRecording && !clockLocked;
-        ClockCalibrateButton().IsEnabled(clockAvailable);ClockCompensationToggle().IsEnabled(clockAvailable);
+        if(m_buttonsPageInitialized){
+            const bool clockAvailable=m_loaded && m_buttonsLoaded && !m_applying && !m_macroRecording && !clockLocked;
+            ButtonsEditor().IsEnabled(clockAvailable);
+            MacroControls().IsEnabled(!m_applying && !clockLocked);
+            ClockCalibrateButton().IsEnabled(clockAvailable);ClockCompensationToggle().IsEnabled(clockAvailable);
+        }
         if(m_applying && m_buttonFlyout)m_buttonFlyout.Hide();
         ApplyButton().IsEnabled(m_dirty && m_loaded && !m_applying && !m_macroRecording && !clockLocked &&
             ((m_draft.buttons==m_baseline.buttons&&std::none_of(m_draft.macroAssignments.begin(),m_draft.macroAssignments.end(),[](auto const& assignment){return assignment.has_value();})) || m_buttonsLoaded) && static_cast<bool>(m_applyHandler));
@@ -756,7 +803,7 @@ namespace winrt::G3Companion::implementation
         }
         if(HandleClockSnapshot(snapshot))return;
         if (m_battery.state != snapshot.status.state) m_completionStatus.clear();
-        const bool usageChanged=m_battery.sampledAtUtc!=snapshot.status.sampledAtUtc;
+        const bool usageChanged=m_battery.historyRevision!=snapshot.status.historyRevision||m_battery.recorded!=snapshot.status.recorded;
         m_battery = snapshot.status; UpdateBattery();if(usageChanged)RefreshUsage();
         UpdateButtonSnapshot(snapshot);
         m_statusDetail=snapshot.message;

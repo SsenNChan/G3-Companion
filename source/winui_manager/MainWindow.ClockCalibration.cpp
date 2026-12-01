@@ -47,6 +47,7 @@ namespace winrt::G3Companion::implementation {
         UpdateClockControls();
     }
     void MainWindow::UpdateClockControls(){
+        if(!m_buttonsPageInitialized)return;
         m_clockPopulating=true;ClockCompensationToggle().IsOn(m_draft.clockCompensationEnabled);m_clockPopulating=false;
         wchar_t value[64]{};if(ClockCompensation::Valid(m_draft.clockCompensationFactor))swprintf_s(value,L"%.2f%%",(m_draft.clockCompensationFactor-1)*100);
         ClockFactorText().Text(value);
@@ -56,6 +57,8 @@ namespace winrt::G3Companion::implementation {
     }
     bool MainWindow::CompileBoundMacros(std::wstring& error){
         const bool clockChanged=m_draft.clockCompensationEnabled!=m_baseline.clockCompensationEnabled||m_draft.clockCompensationFactor!=m_baseline.clockCompensationFactor;
+        if(!clockChanged&&std::none_of(m_draft.macroAssignments.begin(),m_draft.macroAssignments.end(),[](const auto& assignment){return assignment.has_value();}))return true;
+        RefreshMacroReadbackLinks();
         auto assignments=m_draft.macroAssignments;
         for(auto& profile:m_macroProfiles){auto slots=BoundMacroSlots(profile);bool needed=false;
             for(std::size_t i=0;i<6;++i)needed|=slots[i]&&(clockChanged||assignments[i].has_value());

@@ -120,7 +120,7 @@ namespace winrt::G3Companion::implementation {
         if(m_buttonFlyout)m_buttonFlyout.Hide();for(auto const& selector:m_buttonSelectors)if(selector)if(auto menu=selector.Flyout().try_as<MenuFlyout>())menu.Items().Clear();
     }
     std::array<bool,6> MainWindow::BoundMacroSlots(MacroEditor::Profile const& profile){
-        RefreshMacroReadbackLinks();std::array<bool,6> slots{};
+        std::array<bool,6> slots{};
         for(std::size_t slot=0;slot<6;++slot)slots[slot]=m_draft.macroAssignments[slot]?m_draft.macroAssignments[slot]->profileId==profile.id:
             m_macroReadbackLinks[slot]&&m_macroReadbackLinks[slot]->profileId==profile.id&&m_draft.buttons[slot]==m_liveButtons[slot];
         return slots;
@@ -161,6 +161,7 @@ namespace winrt::G3Companion::implementation {
         if(m_macroDraft.executionMode==1&&!ReadMacroInteger(std::wstring(MacroRepeatCount().Text()),255,repeats)){MacroErrorMessage(Localization::Get(Localization::T193));return false;}
         if(m_macroDraft.executionMode==1)m_macroDraft.repeatCount=static_cast<int>(repeats);m_macroRepeatInvalid=false;
         if(!MacroEditor::Validate(m_macroDraft,validation)){m_macroInvalidSteps=validation.invalid;MacroErrorMessage(validation.message);RenderMacroSteps();return false;}
+        RefreshMacroReadbackLinks();
         const auto bound=BoundMacroSlots(m_macroProfiles[*m_selectedMacro]);std::vector<std::uint8_t> encoded;std::wstring error;
         if(std::any_of(bound.begin(),bound.end(),[](bool value){return value;})&&!EncodeMacroForDevice(m_macroDraft,encoded,error)){MacroErrorMessage(error);return false;}
         auto saved=m_macroDraft;saved.steps.clear();saved.steps.reserve(m_macroDraft.steps.size());std::size_t savedCursor=0;
@@ -232,6 +233,7 @@ namespace winrt::G3Companion::implementation {
                 const auto commit=[this,index,weakEditor](){auto editor=weakEditor.get();if(!editor||m_macroPopulating||m_applying||index>=m_macroProfiles.size())return;auto name=std::wstring(editor.Text());
                     if(!MacroLibrary::ValidName(name)){MacroErrorMessage(Localization::Get(Localization::T205));return;}
                     for(std::size_t other=0;other<m_macroProfiles.size();++other)if(other!=index&&MacroLibrary::SameName(m_macroProfiles[other].name,name)){MacroErrorMessage(Localization::Get(Localization::T184));return;}
+                    RefreshMacroReadbackLinks();
                     const auto previous=m_macroProfiles[index];const auto bound=BoundMacroSlots(previous);auto profile=previous;profile.name=name;
                     try{MacroLibrary::Rename(m_macroDirectory,profile,previous.name);m_macroProfiles[index].name=name;m_macroDraft.name=name;MacroErrorMessage(L"");SyncSavedMacro(profile,bound);RenderMacroList();}
                     catch(...){MacroErrorMessage(Localization::Get(Localization::T206));}

@@ -101,7 +101,7 @@ The original software offers a fixed set of preset DPI indicator colors. G3 Comp
 4. Run `G3-Companion.exe`. Edit settings or button mappings and select **Apply** to send changes to the mouse.
 5. Enable **Battery monitoring** on the Battery page to use tray monitoring, low battery notifications, and usage history.
 
-Settings, macro profiles, and battery history are saved in the application folder.
+The application stores settings in `settings.ini` in its folder, alongside macro profiles and battery history. On first launch after upgrading from 0.0.7-alpha, it renames the old settings file if `settings.ini` is absent.
 
 ### Interface language
 

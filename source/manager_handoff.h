@@ -17,11 +17,11 @@ inline constexpr wchar_t ManagerClass[]=L"MCHOSE.Legacy.Manager.Window";
 inline constexpr wchar_t DisplayWindowProperty[]=L"MCHOSE.Legacy.Manager.DisplayWindow";
 inline constexpr wchar_t TrayFilename[]=L"G3-Companion.exe";
 inline constexpr wchar_t ManagerFilename[]=L"G3-Companion.exe";
-inline UINT StopTrayMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.Stop.Alpha.0.0.7-alpha");return value;}
-inline UINT TrayStateMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.State.Alpha.0.0.7-alpha");return value;}
-inline UINT NotificationsChangedMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.NotificationsChanged.Alpha.0.0.7-alpha");return value;}
-inline UINT TestNotificationMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.TestNotification.Alpha.0.0.7-alpha");return value;}
-inline UINT RequestMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.DeviceHandoff.Request.Alpha.0.0.7-alpha");return value;}
+inline UINT StopTrayMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.Stop.Alpha.0.0.8-alpha");return value;}
+inline UINT TrayStateMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.State.Alpha.0.0.8-alpha");return value;}
+inline UINT NotificationsChangedMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.NotificationsChanged.Alpha.0.0.8-alpha");return value;}
+inline UINT TestNotificationMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.Tray.TestNotification.Alpha.0.0.8-alpha");return value;}
+inline UINT RequestMessage(){static UINT value=RegisterWindowMessageW(L"MCHOSE.Legacy.DeviceHandoff.Request.Alpha.0.0.8-alpha");return value;}
 inline std::wstring NormalizePath(const std::wstring& value){
     wchar_t full[32768]{};DWORD count=GetFullPathNameW(value.c_str(),ARRAYSIZE(full),full,nullptr);
     std::wstring path=count&&count<ARRAYSIZE(full)?std::wstring(full,count):value;
@@ -32,7 +32,7 @@ inline std::wstring NormalizePath(const std::wstring& value){
 inline std::wstring MutexName(const std::wstring& executableDirectory){
     std::uint64_t hash=14695981039346656037ull;
     for(wchar_t c:NormalizePath(executableDirectory)){hash^=static_cast<std::uint16_t>(c);hash*=1099511628211ull;}
-    return L"Local\\MCHOSE.Legacy.DeviceOwner.Alpha.0.0.7-alpha."+std::to_wstring(hash);
+    return L"Local\\MCHOSE.Legacy.DeviceOwner.Alpha.0.0.8-alpha."+std::to_wstring(hash);
 }
 inline bool ProcessMatches(HANDLE process,const std::wstring& executableDirectory,const wchar_t* filename){
     wchar_t path[32768]{};DWORD count=ARRAYSIZE(path);

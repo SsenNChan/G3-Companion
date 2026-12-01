@@ -2,7 +2,7 @@
 setlocal
 set "sourceRoot=%~dp0"
 set "buildRoot=%~1"
-if "%buildRoot%"=="" set "buildRoot=%sourceRoot%..\..\.build\0.0.7-alpha"
+if "%buildRoot%"=="" set "buildRoot=%sourceRoot%..\..\.build\0.0.8-alpha"
 for %%I in ("%buildRoot%") do set "buildRoot=%%~fI"
 set "packageDirectory=%~2"
 if "%packageDirectory%"=="" set "packageDirectory=%buildRoot%\packages"

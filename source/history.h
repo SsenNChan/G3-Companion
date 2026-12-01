@@ -35,27 +35,31 @@ inline bool Prune(const std::wstring& directory,ULONGLONG today) {
 }
 class Writer {
     std::wstring directory;
-    ULONGLONG loadedDay=0;
+    ULONGLONG loadedDay=0,revision=0;
     Record latest{};
     bool loaded=false,retentionOk=false;
 public:
-    void Reset(const std::wstring& path){directory=path;loadedDay=0;latest={};loaded=false;retentionOk=false;}
+    void Reset(const std::wstring& path){directory=path;loadedDay=revision=0;latest={};loaded=false;retentionOk=false;}
+    ULONGLONG Revision() const {return revision;}
     bool Append(const char* status,int value,SYSTEMTIME time) {
         if(directory.empty())return true;
-        if(!LogStorage::EnsureDirectory(directory))return false;
         const auto day=LogStorage::DayNumber(time);if(!day)return false;
-        const auto path=LogStorage::DailyPath(directory,L"battery-",time);
         if(day!=loadedDay){loadedDay=day;loaded=false;latest={};retentionOk=false;}
+        const bool ensureDirectory=!loaded||!retentionOk;
+        if(ensureDirectory&&!LogStorage::EnsureDirectory(directory))return false;
         if(!retentionOk)retentionOk=Prune(directory,day);
         if(!loaded){
+            const auto path=LogStorage::DailyPath(directory,L"battery-",time);
             const DWORD error=LogStorage::ReadLines(path,[&](std::string_view line){Record row;if(Parse(line,row)&&row.day==day)latest=std::move(row);});
             if(error)return false;loaded=true;
         }
         if(latest.day==day&&latest.status==status&&latest.value==value)return retentionOk;
+        if(!ensureDirectory&&!LogStorage::EnsureDirectory(directory))return false;
+        const auto path=LogStorage::DailyPath(directory,L"battery-",time);
         const std::string row=LogStorage::Time(time)+","+status+","+(value<0?"--":std::to_string(value))+"\r\n";
         Record parsed;if(!Parse(row.substr(0,row.size()-2),parsed))return false;
         if(!LogStorage::Append(path,"time,status,value\r\n",row))return false;
-        latest=std::move(parsed);return retentionOk;
+        ++revision;latest=std::move(parsed);return retentionOk;
     }
     bool Append(const char* status,int value){SYSTEMTIME time{};GetLocalTime(&time);return Append(status,value,time);}
 };

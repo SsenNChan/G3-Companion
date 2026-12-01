@@ -2,7 +2,7 @@
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <PreferredToolArchitecture>x64</PreferredToolArchitecture>
-    <BuildRoot Condition="'$(BuildRoot)'==''">$(MSBuildThisFileDirectory)..\..\..\.build\0.0.7-alpha</BuildRoot>
+    <BuildRoot Condition="'$(BuildRoot)'==''">$(MSBuildThisFileDirectory)..\..\..\.build\0.0.8-alpha</BuildRoot>
     <NugetPackageDirectory Condition="'$(NugetPackageDirectory)'==''">$(BuildRoot)\packages</NugetPackageDirectory>
     <RestoreProjectStyle>PackagesConfig</RestoreProjectStyle>
   </PropertyGroup>
@@ -88,7 +88,7 @@
       <SubSystem>Windows</SubSystem><RandomizedBaseAddress>true</RandomizedBaseAddress><DataExecutionPrevention>true</DataExecutionPrevention><ControlFlowGuard>Guard</ControlFlowGuard><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences>
       <LinkTimeCodeGeneration Condition="'$(Configuration)'=='Release'">UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <AdditionalDependencies>windowsapp.lib;dwmapi.lib;d2d1.lib;dwrite.lib;delayimp.lib;gdi32.lib;cfgmgr32.lib;hid.lib;shell32.lib;ole32.lib;advapi32.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <DelayLoadDLLs>DWrite.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <DelayLoadDLLs>d2d1.dll;DWrite.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
     <ResourceCompile><AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ResourceCompile>
   </ItemDefinitionGroup>
@@ -119,13 +119,16 @@
     <ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon></ClCompile>
     <ClCompile Include="Program.cpp" />
     <ClCompile Include="..\tray_002.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\tray_flyout.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClInclude Include="..\tray_flyout.h" />
+    <ClInclude Include="..\settings_file.h" />
     <ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Buttons.cpp" />
     <ClCompile Include="MainWindow.Macros.cpp" />
     <ClCompile Include="MainWindow.ClockCalibration.cpp" />
     <ClCompile Include="XamlMetadataCompilation.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
-    <ResourceCompile Include="..\alpha_007.rc" />
+    <ResourceCompile Include="..\app.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -62,7 +62,8 @@ namespace winrt::G3Companion::implementation {
             grid.ColumnDefinitions().Append(titleColumn);grid.ColumnDefinitions().Append(selectorColumn);
             TextBlock title;title.Text(hstring(ButtonCatalog::PhysicalButtons[index]));
             title.Style(RootGrid().Resources().Lookup(box_value(L"SettingLabelStyle")).as<Style>());grid.Children().Append(title);
-            auto selector=m_buttonSelectors[index];selector.Width(260);selector.MinHeight(32);selector.Padding({12,4,10,4});
+            DropDownButton selector;
+            selector.Width(260);selector.MinHeight(32);selector.Padding({12,4,10,4});
             selector.HorizontalAlignment(HorizontalAlignment::Right);selector.HorizontalContentAlignment(HorizontalAlignment::Stretch);
             selector.VerticalAlignment(VerticalAlignment::Center);
             Automation::AutomationProperties::SetName(selector,Localization::Format(Localization::T337,{{L"button",ButtonCatalog::PhysicalButtons[index]}}));
@@ -71,6 +72,7 @@ namespace winrt::G3Companion::implementation {
                 m_menuButton=index;m_buttonFlyout=sender.template as<MenuFlyout>();PopulateButtonMenu();
             });selector.Flyout(menu);
             Grid::SetColumn(selector,1);grid.Children().Append(selector);row.Child(grid);ButtonRows().Children().Append(row);
+            m_buttonSelectors[index]=selector;
         }
         Input::KeyboardAccelerator resetShortcut;resetShortcut.Key(Windows::System::VirtualKey::R);
         resetShortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control|Windows::System::VirtualKeyModifiers::Shift|Windows::System::VirtualKeyModifiers::Menu);
@@ -101,6 +103,7 @@ namespace winrt::G3Companion::implementation {
         if(!m_buttonsLoaded)CancelButtonReset();
     }
     void MainWindow::UpdateButtonLabels(bool force) {
+        if(!m_buttonsPageInitialized)return;
         for(std::size_t index=0;index<m_buttonSelectors.size();++index){
             if(!m_buttonSelectors[index] || !m_buttonPreviewHosts[index])continue;
             const auto draftName=m_hasButtonSnapshot?(m_draft.macroAssignments[index]?m_draft.macroAssignments[index]->name:ButtonCatalog::FunctionName(m_draft.buttons[index],*m_macroSnapshot)):Localization::Get(Localization::T045);

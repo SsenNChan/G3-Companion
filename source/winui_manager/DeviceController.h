@@ -52,11 +52,11 @@ public:
         if(!SetPropW(contact_,Handoff::DisplayWindowProperty,reinterpret_cast<HANDLE>(displayWindow_)))return Fail(GetLastError());
 
 
-        Device::Result cached;LoadBatteryCache(cached);lastSavedSample_=cached.sampledAtUtc;
         const std::wstring logs=directory_+L"\\batteryhistory";
         if(!CreateDirectoryW(logs.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return Fail(GetLastError());
         if(!Handoff::AcquireForManager(contact_,directory_))return Fail(GetLastError());
         ownsDevice_=true;
+        const auto cached=Device::BatteryCache::Load(SettingsFile::Path(directory_));
         if(!ManagerBackend::Start(contact_,ResultMessage,logs,cached))return Fail(GetLastError());
         backendStarted_=true;started_=true;
         GUID guid;HidD_GetHidGuid(&guid);
@@ -75,6 +75,10 @@ public:
         ManagerBackend::Refresh(topologyChanged);
     }
 
+    void SetMacroViewActive(bool active){
+        if(started_)ManagerBackend::SetMacroViewActive(active);
+    }
+
     void Stop() {
         // Stop the producer before destroying its receiving window or draining messages.
         started_=false;
@@ -90,7 +94,7 @@ public:
             DestroyWindow(contact_);contact_=nullptr;
         }
         if(singleton_){CloseHandle(singleton_);singleton_=nullptr;}
-        callback_={};displayWindow_=nullptr;lastSavedSample_=0;
+        callback_={};displayWindow_=nullptr;
     }
 
 private:
@@ -100,7 +104,6 @@ private:
     HANDLE singleton_=nullptr;
     HDEVNOTIFY deviceNotice_=nullptr;
     bool started_=false,backendStarted_=false,ownsDevice_=false;
-    ULONGLONG lastSavedSample_=0;
     std::wstring directory_;
     Callback callback_;
 
@@ -112,24 +115,6 @@ private:
         directory_.assign(path,count);const auto slash=directory_.find_last_of(L"\\/");
         if(slash==std::wstring::npos){SetLastError(ERROR_INVALID_NAME);return false;}
         directory_.resize(slash);return true;
-    }
-    void LoadBatteryCache(Device::Result& cached) {
-        std::wstring path=directory_+L"\\settings-0.0.7-alpha.ini";
-        const int raw=GetPrivateProfileIntW(L"Settings",L"LastRawPercent",-1,path.c_str());
-        wchar_t text[64]{};GetPrivateProfileStringW(L"Settings",L"LastReadingUtc",L"0",text,ARRAYSIZE(text),path.c_str());
-        ULARGE_INTEGER ticks{};ticks.QuadPart=_wcstoui64(text,nullptr,10);
-        FILETIME time{ticks.LowPart,ticks.HighPart};SYSTEMTIME utc{},local{};
-        if(raw>=0&&raw<=100&&ticks.QuadPart&&FileTimeToSystemTime(&time,&utc)&&
-           SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local)){
-            cached.rawPercent=raw;cached.lastRead=local;cached.sampledAtUtc=ticks.QuadPart;
-        }
-    }
-    void SaveBatteryCache(const Device::Result& status) {
-        if(status.rawPercent<0||status.rawPercent>100||!status.sampledAtUtc||status.sampledAtUtc==lastSavedSample_)return;
-        const std::wstring path=directory_+L"\\settings-0.0.7-alpha.ini";
-        if(WritePrivateProfileStringW(L"Settings",L"LastRawPercent",std::to_wstring(status.rawPercent).c_str(),path.c_str())&&
-           WritePrivateProfileStringW(L"Settings",L"LastReadingUtc",std::to_wstring(status.sampledAtUtc).c_str(),path.c_str()))
-            lastSavedSample_=status.sampledAtUtc;
     }
     void Deliver(const Snapshot& snapshot) {
         // Copy the callable so a close initiated by the UI callback can safely clear this object's callback.
@@ -143,7 +128,7 @@ private:
         }
         if(message==ResultMessage){
             std::unique_ptr<Snapshot> update(reinterpret_cast<Snapshot*>(l));
-            if(self&&self->started_&&update){self->SaveBatteryCache(update->status);self->Deliver(*update);}
+            if(self&&self->started_&&update)self->Deliver(*update);
             return 0;
         }
         if(self){

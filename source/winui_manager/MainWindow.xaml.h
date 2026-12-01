@@ -24,6 +24,8 @@ namespace winrt::G3Companion::implementation
         void SetApplyHandler(std::function<void(ManagerBackend::Settings const&, ManagerBackend::Settings const&, ManagerBackend::ApplyMode)> handler);
         void SetRefreshHandler(std::function<void()> handler);
         void SetCloseHandler(std::function<void()> handler);
+        void SetMacroViewHandler(std::function<void(bool)> handler);
+
 
         void Root_SizeChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::SizeChangedEventArgs const&);
         void Root_KeyDown(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const&);
@@ -59,8 +61,9 @@ namespace winrt::G3Companion::implementation
             bool splitAxes = false;
         };
         std::array<StageControls, 6> m_stages;
-        std::array<Microsoft::UI::Xaml::Controls::DropDownButton,6> m_buttonSelectors;
-        std::array<Microsoft::UI::Xaml::Controls::Grid,6> m_buttonPreviewHosts;
+        std::array<Microsoft::UI::Xaml::Controls::DropDownButton,6> m_buttonSelectors{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
+        std::array<Microsoft::UI::Xaml::Controls::Grid,6> m_buttonPreviewHosts{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
+        bool m_buttonsPageInitialized=false;
         struct ButtonLabelState {
             std::wstring draftName,currentName;
             bool draftLogo=false,currentLogo=false,initialized=false;
@@ -140,11 +143,16 @@ namespace winrt::G3Companion::implementation
         Monitoring::Paths m_monitoringPaths;
         bool m_monitoringConfigured=false,m_monitoringPopulating=false;
         BatteryUsage::Report m_usage;
-        std::shared_ptr<BatteryUsage::Reader> m_usageReader=std::make_shared<BatteryUsage::Reader>();
+        std::shared_ptr<BatteryUsage::Reader> m_usageReader;
         bool m_usageLoading=false,m_usageReloadRequested=false,m_minimized=false;
-        std::array<Microsoft::UI::Xaml::Controls::Border,BatteryUsage::DisplayDays> m_usageBars;
-        std::array<Microsoft::UI::Xaml::Controls::TextBlock,BatteryUsage::DisplayDays> m_usageDates;
+        struct UsageChartColumn {
+            Microsoft::UI::Xaml::Controls::Border bar{nullptr};
+            Microsoft::UI::Xaml::Controls::TextBlock label{nullptr};
+        };
+        std::array<UsageChartColumn,BatteryUsage::DisplayDays> m_usageColumns;
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_usageTimer{nullptr};
+        HANDLE m_usageChanges=INVALID_HANDLE_VALUE;
+        ULONGLONG m_usageDay=0;
         winrt::hstring m_completionStatus, m_pendingStatus{ Localization::Get(Localization::T007) }, m_statusDetail;
         Microsoft::UI::Xaml::Media::Animation::Storyboard m_statusAnimation{ nullptr };
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_completionStatusTimer{ nullptr };
@@ -158,6 +166,7 @@ namespace winrt::G3Companion::implementation
         int m_liveCurrentStage = 0;
         std::function<void(ManagerBackend::Settings const&, ManagerBackend::Settings const&, ManagerBackend::ApplyMode)> m_applyHandler;
         std::function<void()> m_refreshHandler, m_closeHandler;
+        std::function<void(bool)> m_macroViewHandler;
 
         enum class CalibrationPage { Intro, Preparing, PrepareFailed, Armed, Measuring, MeasureFailed, Restoring, RestoreFailed, CancelConfirm };
         CalibrationPage m_clockPage=CalibrationPage::Intro,m_clockPreviousPage=CalibrationPage::Intro;
@@ -247,7 +256,11 @@ namespace winrt::G3Companion::implementation
         void CancelButtonReset();
         void ResetButtonMappings();
         void UpdateMonitoringControls();
+        void InitializeButtonsPage();
+        void InitializeBatteryPage();
         void CreateUsageChart();
+        void RefreshUsageIfChanged();
+        void StopUsageTimer();
         void RefreshUsage();
         bool CanRefreshUsage();
         void UpdateUsageTimer();

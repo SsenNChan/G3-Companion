@@ -1457,8 +1457,8 @@
     },
     {
       "id": "T291",
-      "zh-CN": "正在运行其他版本的电量提醒，请退出后启动 0.0.7-alpha。",
-      "en-US": "Another version of Battery Reminder is currently running. Please exit it before launching 0.0.7-alpha."
+      "zh-CN": "正在运行其他版本的电量提醒，请退出后启动 0.0.8-alpha。",
+      "en-US": "Another version of Battery Reminder is currently running. Please exit it before launching 0.0.8-alpha."
     },
     {
       "id": "T292",
@@ -2304,6 +2304,11 @@
       "id": "T460",
       "zh-CN": "屏幕亮度 - 屏幕亮度 -  OS",
       "en-US": "Brightness - Brightness -  OS"
+    },
+    {
+      "id": "T461",
+      "zh-CN": "无法迁移设置文件，错误代码：{errorCode}",
+      "en-US": "Unable to migrate the settings file. Error code: {errorCode}"
     }
   ],
   "xamlStrings": [

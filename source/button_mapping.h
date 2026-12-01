@@ -33,6 +33,7 @@ struct MacroConfiguration {
     std::wstring name;
     ButtonCode binding{}; // Execution mode and count belong to the defined configuration.
     std::vector<std::uint8_t> data;
+    bool operator==(const MacroConfiguration&) const=default;
 };
 using MacroStorage=std::array<std::uint8_t,4096>;
 inline bool ValidateMacroPage(const ParameterReport& report,std::size_t received,std::uint8_t page) {

@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "App.xaml.h"
 #include "../program_mode.h"
+#include "../settings_file.h"
+#include "../tray_flyout.h"
 #include "../program_log.h"
 #include "../macro_recording_log.h"
 #include <MddBootstrap.h>
@@ -11,7 +13,8 @@ int TrayProgramMain(HINSTANCE,HINSTANCE,PWSTR,int);
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show) {
     Localization::ConfigureNativeLanguage();
-    // No WinRT apartment or Windows App SDK initialization occurs on the tray path.
+    // The tray and its flyout use Win32 without starting WinUI.
+    if(ProgramMode::HasArgument(TrayFlyout::Argument))return TrayFlyout::ProgramMain(instance);
     if(ProgramMode::HasArgument(L"--tray"))return TrayProgramMain(instance,previous,command,show);
     HMODULE bootstrap=nullptr;
     using Initialize=HRESULT(WINAPI*)(UINT32,PCWSTR,PACKAGE_VERSION,MddBootstrapInitializeOptions);
@@ -26,7 +29,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
         std::wstring path(module,length);
         {
             const auto root=path.substr(0,path.find_last_of(L"\\/"));
-            ProgramLog::Configure(root,root+L"\\settings-0.0.7-alpha.ini","manager");ProgramLog::Write("program_started");
+            const auto settings=SettingsFile::Path(root);
+            if(const DWORD error=SettingsFile::MigrateLegacy(root,settings);error!=ERROR_SUCCESS){
+                const auto message=Localization::Format(Localization::T461,{{L"errorCode",std::to_wstring(error)}});
+                MessageBoxW(nullptr,message.c_str(),L"G3 Companion",MB_OK|MB_ICONERROR);
+                return 1;
+            }
+            ProgramLog::Configure(root,settings,"manager");ProgramLog::Write("program_started");
         }
         path.resize(path.find_last_of(L"\\/")+1);path+=L"Microsoft.WindowsAppRuntime.Bootstrap.dll";
         bootstrap=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

@@ -15,6 +15,7 @@
 *.winmd
 *.log
 settings-*.ini
+settings.ini
 /batteryhistory/
 /log/
 /Macros/

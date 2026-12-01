@@ -1,12 +1,33 @@
 #pragma once
 #include "manager_handoff.h"
 #include "startup.h"
+#include "settings_file.h"
 #include "localization.h"
 
 namespace Monitoring {
-inline constexpr wchar_t StartupFilename[]=L"G3 Companion 0.0.7-alpha.lnk";
+inline constexpr wchar_t StartupFilename[]=L"G3 Companion.lnk";
 struct Paths { std::wstring executable,directory,settings,startup; };
 struct State { bool enabled=false,startup=false,lowBatteryNotifications=true; HRESULT error=S_OK; };
+
+inline HRESULT ResolveStartupPath(Paths& paths) {
+    PWSTR folder=nullptr;
+    const HRESULT result=SHGetKnownFolderPath(FOLDERID_Startup,0,nullptr,&folder);
+    if(FAILED(result))return result;
+    const auto prefix=std::wstring(folder)+L"\\";
+    CoTaskMemFree(folder);
+    paths.startup=prefix+StartupFilename;
+
+    const auto legacy=prefix+L"G3 Companion 0.0.7-alpha.lnk";
+    if(Startup::Inspect(legacy,paths.executable,paths.directory,L"--tray")!=Startup::State::Enabled)return S_OK;
+    if(MoveFileW(legacy.c_str(),paths.startup.c_str()))return S_OK;
+    const DWORD error=GetLastError();
+    if(error==ERROR_FILE_NOT_FOUND)return S_OK;
+    if(error!=ERROR_ALREADY_EXISTS&&error!=ERROR_FILE_EXISTS)return HRESULT_FROM_WIN32(error);
+    if(Startup::Inspect(paths.startup,paths.executable,paths.directory,L"--tray")!=Startup::State::Enabled)return S_OK;
+    if(DeleteFileW(legacy.c_str()))return S_OK;
+    const DWORD deleteError=GetLastError();
+    return deleteError==ERROR_FILE_NOT_FOUND?S_OK:HRESULT_FROM_WIN32(deleteError);
+}
 
 inline HRESULT CurrentPaths(Paths& paths) {
     wchar_t module[32768]{};
@@ -15,13 +36,8 @@ inline HRESULT CurrentPaths(Paths& paths) {
     if(length>=ARRAYSIZE(module))return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
     paths.executable.assign(module,length);
     paths.directory=paths.executable.substr(0,paths.executable.find_last_of(L"\\/"));
-    paths.settings=paths.directory+L"\\settings-0.0.7-alpha.ini";
-    PWSTR folder=nullptr;
-    HRESULT result=SHGetKnownFolderPath(FOLDERID_Startup,0,nullptr,&folder);
-    if(FAILED(result))return result;
-    paths.startup=std::wstring(folder)+L"\\"+StartupFilename;
-    CoTaskMemFree(folder);
-    return S_OK;
+    paths.settings=SettingsFile::Path(paths.directory);
+    return ResolveStartupPath(paths);
 }
 inline HRESULT StoreEnabled(const Paths& paths,bool enabled) {
     if(WritePrivateProfileStringW(L"Monitoring",L"TrayEnabled",enabled?L"1":L"0",paths.settings.c_str()))return S_OK;
