@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    name: Windows Release x64
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up MSVC v145
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsArgs = @('-latest', '-products', '*', '-version', '[18.0,)',
+                      '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath')
+          $installation = & $vswhere @vsArgs
+          if (!$installation) {
+            $buildDirectory = New-Item -ItemType Directory -Path '.build\ci' -Force
+            $installer = Join-Path $buildDirectory.FullName 'vs_buildtools.exe'
+            Invoke-WebRequest -Uri 'https://aka.ms/vs/stable/vs_buildtools.exe' -OutFile $installer
+            $arguments = @('--quiet', '--wait', '--norestart',
+                           '--add', 'Microsoft.VisualStudio.Workload.VCTools',
+                           '--add', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+                           '--add', 'Microsoft.VisualStudio.Component.Windows11SDK.26100')
+            $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode -notin @(0, 3010)) {
+              throw "Visual Studio Build Tools installation exited with code $($process.ExitCode)."
+            }
+            $installation = & $vswhere @vsArgs
+            if (!$installation) { throw 'Visual Studio 2026 or newer with C++ build tools is required.' }
+          }
+          Write-Host "Visual Studio installation: $installation"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/ci/packages
+          key: nuget-windows-x64-${{ hashFiles('source/winui_manager/packages.config') }}
+
+      - name: Build Release x64
+        shell: cmd
+        run: call source\build.cmd ".build\ci"
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: G3-Companion-win-x64
+          path: |
+            G3-Companion.exe
+            G3Companion.winmd
+            Microsoft.WindowsAppRuntime.Bootstrap.dll
+            resources.pri
+          if-no-files-found: error
+          retention-days: 7
