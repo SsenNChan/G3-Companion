@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "App.xaml.h"
+#include "../manager_handoff.h"
+#include "../native_handle.h"
 #include "../program_mode.h"
 #include "../settings_file.h"
 #include "../tray_flyout.h"
@@ -22,6 +24,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
     Shutdown shutdown=nullptr;
     bool initialized=false;
     int result=0;
+    NativeHandle singleton;
     try {
         wchar_t module[32768]{};
         DWORD length=GetModuleFileNameW(nullptr,module,ARRAYSIZE(module));
@@ -29,6 +32,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
         std::wstring path(module,length);
         {
             const auto root=path.substr(0,path.find_last_of(L"\\/"));
+            if(HWND existing=Handoff::FindManager(root)){
+                Handoff::ActivateManager(existing);
+                return 0;
+            }
+            HANDLE instanceMutex=CreateMutexW(nullptr,FALSE,Handoff::ManagerSingleton);
+            const DWORD mutexError=GetLastError();
+            if(!instanceMutex)winrt::throw_hresult(HRESULT_FROM_WIN32(mutexError));
+            singleton.reset(instanceMutex);
+            if(mutexError==ERROR_ALREADY_EXISTS){
+                if(HWND existing=Handoff::FindManager(root))Handoff::ActivateManager(existing);
+                return 0;
+            }
             const auto settings=SettingsFile::Path(root);
             if(const DWORD error=SettingsFile::MigrateLegacy(root,settings);error!=ERROR_SUCCESS){
                 const auto message=Localization::Format(Localization::T461,{{L"errorCode",std::to_wstring(error)}});

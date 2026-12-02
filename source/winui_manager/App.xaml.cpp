@@ -78,16 +78,11 @@ namespace winrt::G3Companion::implementation
         auto weak=main->get_weak();
         if(!deviceController->Start(hwnd,[weak](auto const& snapshot){if(auto target=weak.get())target->UpdateSnapshot(snapshot);})){
             DWORD error=GetLastError();
-            if(error!=ERROR_ALREADY_EXISTS){
-                std::wstring text=error==ERROR_REVISION_MISMATCH?Localization::Get(Localization::T291):Localization::Format(Localization::T292,{{L"errorCode",std::to_wstring(error)}});
-                MessageBoxW(hwnd,text.c_str(),L"G3 Companion",MB_OK|MB_ICONERROR);
-            }
+            std::wstring text=error==ERROR_REVISION_MISMATCH?Localization::Get(Localization::T291):Localization::Format(Localization::T292,{{L"errorCode",std::to_wstring(error)}});
+            MessageBoxW(hwnd,text.c_str(),L"G3 Companion",MB_OK|MB_ICONERROR);
             window.Close();
         }
-        else if(Monitoring::Read(monitoringPaths).enabled){
-            HRESULT monitorResult=Monitoring::EnsureTray(monitoringPaths);
-            if(FAILED(monitorResult))MessageBoxW(hwnd,Localization::Get(Localization::T293),L"G3 Companion",MB_OK|MB_ICONERROR);
-        }
+        else if(Monitoring::Read(monitoringPaths).enabled)main->StartMonitoringTray();
         } catch(hresult_error const& error) {
             const auto message=Localization::Format(Localization::T294,{{L"details",error.message().c_str()}});
             MessageBoxW(nullptr,message.c_str(),L"G3 Companion",MB_OK|MB_ICONERROR);

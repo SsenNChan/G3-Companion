@@ -14,6 +14,7 @@
 namespace Handoff {
 inline constexpr wchar_t TrayClass[]=L"PeripheralMonitor.Window";
 inline constexpr wchar_t ManagerClass[]=L"MCHOSE.Legacy.Manager.Window";
+inline constexpr wchar_t ManagerSingleton[]=L"Local\\MCHOSE.Legacy.Manager.Singleton";
 inline constexpr wchar_t DisplayWindowProperty[]=L"MCHOSE.Legacy.Manager.DisplayWindow";
 inline constexpr wchar_t TrayFilename[]=L"G3-Companion.exe";
 inline constexpr wchar_t ManagerFilename[]=L"G3-Companion.exe";

@@ -297,7 +297,7 @@ inline constexpr Translation Strings[]={
     {L"T288",L"链接",L"Links"},
     {L"T289",L"Github 仓库",L"GitHub Repository"},
     {L"T290",L"开机自启状态同步失败，请在电池页检查设置。",L"Failed to sync startup status. Please check settings on the Battery page."},
-    {L"T291",L"正在运行其他版本的电量提醒，请退出后启动 0.0.8-alpha。",L"Another version of Battery Reminder is currently running. Please exit it before launching 0.0.8-alpha."},
+    {L"T291",L"正在运行其他版本的电量提醒，请退出后启动 0.0.9-alpha。",L"Another version of Battery Reminder is currently running. Please exit it before launching 0.0.9-alpha."},
     {L"T292",L"无法启动设备通信，错误码：{errorCode}",L"Unable to start device communication. Error code: {errorCode}"},
     {L"T293",L"托盘监控启动失败，请在电池页关闭后重新开启。",L"Failed to start tray monitoring. Please toggle it off and on again on the Battery page."},
     {L"T294",L"管理器启动失败，请确认 Windows App Runtime 1.8 与配套文件完整。\n{details}",L"Failed to launch Manager. Please verify Windows App Runtime 1.8 and all required files are present.\n{details}"},

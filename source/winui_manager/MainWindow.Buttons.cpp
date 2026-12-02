@@ -69,8 +69,19 @@ namespace winrt::G3Companion::implementation {
             Automation::AutomationProperties::SetName(selector,Localization::Format(Localization::T337,{{L"button",ButtonCatalog::PhysicalButtons[index]}}));
             MenuFlyout menu;
             menu.Opening([this,index](auto const& sender,auto const&){
-                m_menuButton=index;m_buttonFlyout=sender.template as<MenuFlyout>();PopulateButtonMenu();
-            });selector.Flyout(menu);
+                const auto flyout=sender.template as<MenuFlyout>();
+                if(flyout!=m_buttonFlyout){
+                    // Each native button reports its own expand/collapse state.
+                    if(m_buttonFlyout)m_buttonFlyout.Items().Clear();
+                    if(!m_buttonMacroMenu)CreateButtonMenu();
+                    const auto items=flyout.Items();
+                    for(auto const& section:m_buttonMenuSections)items.Append(section);
+                    m_buttonFlyout=flyout;
+                }
+                m_menuButton=index;
+                PopulateButtonMenu();
+            });
+            selector.Flyout(menu);
             Grid::SetColumn(selector,1);grid.Children().Append(selector);row.Child(grid);ButtonRows().Children().Append(row);
             m_buttonSelectors[index]=selector;
         }
@@ -98,7 +109,7 @@ namespace winrt::G3Companion::implementation {
             m_liveButtons=snapshot.settings.buttons;
             if(m_macroSnapshot!=snapshot.macros){m_macroSnapshot=snapshot.macros;}
             m_hasButtonSnapshot=true;if(changed)RefreshMacroReadbackLinks();}
-        else if(connected && snapshot.configurationValid)m_buttonsReadMessage=Localization::Get(Localization::T044);
+        else if(connected&&snapshot.configurationValid&&!snapshot.buttonsReading)m_buttonsReadMessage=Localization::Get(Localization::T044);
         if(!m_buttonsLoaded && m_buttonFlyout)m_buttonFlyout.Hide();
         if(!m_buttonsLoaded)CancelButtonReset();
     }
@@ -130,17 +141,19 @@ namespace winrt::G3Companion::implementation {
         ButtonsReadStatus().Text(m_buttonsReadMessage);
         ButtonsReadStatus().Visibility(m_buttonsReadMessage.empty()?Visibility::Collapsed:Visibility::Visible);
     }
-    void MainWindow::PopulateButtonMenu() {
+    void MainWindow::CreateButtonMenu() {
         // Native menus own cascading, focus, keyboard navigation and scrolling.
-        m_buttonFlyout.Items().Clear();
-        const auto appendMapping=[this](auto const& items,std::wstring_view name,ManagerBackend::ButtonCode const& code,int tag,bool logos=true){
-            ToggleMenuFlyoutItem item;item.Text(MenuFunctionName(name,logos));item.Tag(box_value(tag));
+        m_buttonMappingItems.reserve(std::size(ButtonCatalog::Entries));
+        const auto appendMapping=[this](auto const& items,ButtonCatalog::Entry const& definition){
+            const std::wstring_view name=definition.label;
+            const auto code=definition.code;
+            ToggleMenuFlyoutItem item;item.Text(MenuFunctionName(name));
             // Keep the native text template; font fallback supplies the inline Windows glyph.
-            if(logos && name.find(L"Windows")!=std::wstring_view::npos)
+            if(name.find(L"Windows")!=std::wstring_view::npos)
                 item.FontFamily(FontFamily(L"Segoe UI, Segoe UI Symbol"));
-            item.IsChecked(!m_draft.macroAssignments[m_menuButton]&&code==m_draft.buttons[m_menuButton]);
             Automation::AutomationProperties::SetName(item,hstring(name));
             item.Click([this,code](auto const&,auto const&){SelectButtonFunction(code);});items.Append(item);
+            m_buttonMappingItems.emplace_back(code,item);
         };
         for(int category=0;category<static_cast<int>(std::size(ButtonCatalog::Categories));++category){
             MenuFlyoutSubItem section;section.Text(hstring(ButtonCatalog::Categories[category]));
@@ -153,25 +166,46 @@ namespace winrt::G3Companion::implementation {
                         if(definition.category==category&&definition.keyboardGroup==group)entries.push_back(entry);
                     }
                     if(group==4)std::stable_sort(entries.begin(),entries.end(),[](auto a,auto b){return ButtonCatalog::Entries[a].code[3]<ButtonCatalog::Entries[b].code[3];});
-                    for(auto entry:entries){const auto& definition=ButtonCatalog::Entries[entry];
-                        appendMapping(subgroup.Items(),definition.label,definition.code,static_cast<int>(entry));}
+                    for(auto entry:entries)appendMapping(subgroup.Items(),ButtonCatalog::Entries[entry]);
                     section.Items().Append(subgroup);
                 }
             }else if(category==4){
-                RefreshMacroReadbackLinks();
-                for(std::size_t index=0;index<m_macroProfiles.size();++index){
-                    ToggleMenuFlyoutItem item;item.Text(m_macroProfiles[index].name);
-                    const auto& selected=m_draft.buttons[m_menuButton];
-                    item.IsChecked(m_draft.macroAssignments[m_menuButton]?m_draft.macroAssignments[m_menuButton]->profileId==m_macroProfiles[index].id:
-                        m_macroReadbackLinks[m_menuButton]&&m_macroReadbackLinks[m_menuButton]->profileId==m_macroProfiles[index].id&&selected==m_liveButtons[m_menuButton]);
-                    const auto id=m_macroProfiles[index].id;const auto button=m_menuButton;item.Click([this,id,button](auto const&,auto const&){m_menuButton=button;SelectMacroForButton(id);});section.Items().Append(item);
-                }
-                if(m_macroProfiles.empty()){MenuFlyoutItem empty;empty.Text(Localization::Get(Localization::T047));empty.IsEnabled(false);section.Items().Append(empty);}
+                m_buttonMacroMenu=section;
             }else{
-                for(std::size_t entry=0;entry<std::size(ButtonCatalog::Entries);++entry){const auto& definition=ButtonCatalog::Entries[entry];
-                    if(definition.category==category)appendMapping(section.Items(),definition.label,definition.code,static_cast<int>(entry));}
+                for(auto const& definition:ButtonCatalog::Entries)
+                    if(definition.category==category)appendMapping(section.Items(),definition);
             }
-            m_buttonFlyout.Items().Append(section);
+            m_buttonMenuSections.push_back(section);
+        }
+    }
+    void MainWindow::PopulateButtonMenu() {
+        if(m_buttonMacroMenuDirty){
+            const auto items=m_buttonMacroMenu.Items();
+            items.Clear();
+            m_buttonMacroItems.clear();
+            m_buttonMacroItems.reserve(m_macroProfiles.size());
+            for(auto const& profile:m_macroProfiles){
+                ToggleMenuFlyoutItem item;item.Text(profile.name);
+                item.Click([this,id=profile.id](auto const&,auto const&){SelectMacroForButton(id);});
+                items.Append(item);m_buttonMacroItems.push_back(item);
+            }
+            if(m_buttonMacroItems.empty()){
+                MenuFlyoutItem empty;empty.Text(Localization::Get(Localization::T047));empty.IsEnabled(false);items.Append(empty);
+            }
+            m_buttonMacroMenuDirty=false;
+        }
+        const auto& selected=m_draft.buttons[m_menuButton];
+        const auto& assignment=m_draft.macroAssignments[m_menuButton];
+        for(auto const& [code,item]:m_buttonMappingItems){
+            const bool checked=!assignment&&code==selected;
+            if(item.IsChecked()!=checked)item.IsChecked(checked);
+        }
+        const auto& link=m_macroReadbackLinks[m_menuButton];
+        for(std::size_t index=0;index<m_buttonMacroItems.size();++index){
+            const auto& id=m_macroProfiles[index].id;
+            const bool checked=assignment?assignment->profileId==id:link&&link->profileId==id&&selected==m_liveButtons[m_menuButton];
+            const auto& item=m_buttonMacroItems[index];
+            if(item.IsChecked()!=checked)item.IsChecked(checked);
         }
     }
     void MainWindow::SelectButtonFunction(ManagerBackend::ButtonCode const& code) {

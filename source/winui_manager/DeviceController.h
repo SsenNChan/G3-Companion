@@ -34,14 +34,6 @@ public:
         callback_=std::move(callback);displayWindow_=actualDisplayWindow;
         if(!GetDirectory())return Fail(GetLastError());
 
-        singleton_=CreateMutexW(nullptr,FALSE,L"Local\\MCHOSE.Legacy.Manager.Singleton");
-        if(!singleton_)return Fail(GetLastError());
-        if(GetLastError()==ERROR_ALREADY_EXISTS){
-            HWND existing=Handoff::FindManager(directory_);
-            if(existing)Handoff::ActivateManager(existing);
-            return Fail(ERROR_ALREADY_EXISTS);
-        }
-
         const wchar_t* className=Handoff::ManagerClass;
         WNDCLASSEXW type{};type.cbSize=sizeof(type);type.hInstance=GetModuleHandleW(nullptr);
         type.lpfnWndProc=WindowProcedure;type.lpszClassName=className;
@@ -93,7 +85,6 @@ public:
             RemovePropW(contact_,Handoff::DisplayWindowProperty);
             DestroyWindow(contact_);contact_=nullptr;
         }
-        if(singleton_){CloseHandle(singleton_);singleton_=nullptr;}
         callback_={};displayWindow_=nullptr;
     }
 
@@ -101,7 +92,6 @@ private:
     static constexpr UINT ResultMessage=WM_APP+120;
     static constexpr UINT_PTR RefreshTimer=1;
     HWND contact_=nullptr,displayWindow_=nullptr;
-    HANDLE singleton_=nullptr;
     HDEVNOTIFY deviceNotice_=nullptr;
     bool started_=false,backendStarted_=false,ownsDevice_=false;
     std::wstring directory_;

@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cwchar>
 #include <memory>
+#include <utility>
 
 using namespace winrt;
 using namespace winrt::Microsoft::UI::Xaml;
@@ -27,6 +28,8 @@ using namespace winrt::Windows::Foundation;
 
 namespace
 {
+    constexpr double NarrowStageWidth=760, ExpandedPaneWidth=900;
+
     LRESULT CALLBACK HideNativeToolTip(HWND hwnd,UINT message,WPARAM wparam,LPARAM lparam,UINT_PTR subclassId,DWORD_PTR)
     {
         if(message==WM_WINDOWPOSCHANGING){
@@ -126,15 +129,17 @@ namespace winrt::G3Companion::implementation
         CreateStageRows();
         Navigation().SelectedItem(GeneralItem());
         Populate();
+        UpdateBatteryLayout(RootGrid().ActualWidth()>=ExpandedPaneWidth);
         UpdateBattery();
         UpdateStatusPresentation();
         RootGrid().ActualThemeChanged([this](FrameworkElement const&, IInspectable const&) {
-            UpdateBackdropTheme();UpdateBattery();UpdateStatusPresentation();
+            UpdateBackdropTheme();UpdateBatteryTextBrush();UpdateBattery();UpdateStatusPresentation();
             if(m_buttonsPageInitialized){UpdateButtonLabels(true);RenderMacroSteps();}
         });
         AppWindow().Closing([this](Microsoft::UI::Windowing::AppWindow const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args)
         {
             if (m_allowClose) return;
+            if(m_monitoringBusy){m_monitoringCloseRequested=true;args.Cancel(true);return;}
             if(m_clockCalibrating||m_clockRecoveryPending){args.Cancel(true);if(m_clockCalibrating)CancelClockCalibration();else m_clockDialogTask=ShowClockCalibration(false,true);return;}
             if(m_buttonResetDialog){CancelButtonReset();args.Cancel(true);return;}
             if (m_applying)
@@ -346,6 +351,7 @@ namespace winrt::G3Companion::implementation
             ColumnDefinition controlsColumn; controlsColumn.Width(AutoLength()); grid.ColumnDefinitions().Append(controlsColumn);
             grid.ColumnSpacing(20);
             row.label = TextBlock(); row.label.FontSize(14);
+            row.label.Text(Localization::Format(Localization::T021,{{L"stage",std::to_wstring(i+1)}}));
             row.label.TextWrapping(TextWrapping::Wrap);
             row.label.VerticalAlignment(VerticalAlignment::Center); grid.Children().Append(row.label);
             StackPanel controls; controls.Orientation(Orientation::Horizontal); controls.Spacing(10); controls.VerticalAlignment(VerticalAlignment::Center);
@@ -404,10 +410,11 @@ namespace winrt::G3Companion::implementation
 
     void MainWindow::Root_SizeChanged(IInspectable const&, SizeChangedEventArgs const& args)
     {
-        bool expanded = args.NewSize().Width >= 900;
         // NavigationView owns its adaptive pane state, including initial template loading.
-        UpdateBatteryLayout(expanded);
-        if (m_stages.front().row) UpdateStageRows();
+        const double width=args.NewSize().Width;
+        UpdateBatteryLayout(width>=ExpandedPaneWidth);
+        if(m_stages.back().row&&(width<NarrowStageWidth)!=(args.PreviousSize().Width<NarrowStageWidth))
+            UpdateStageRowWidths(width<NarrowStageWidth);
     }
     void MainWindow::Root_KeyDown(IInspectable const&, Input::KeyRoutedEventArgs const& args)
     {
@@ -474,6 +481,15 @@ namespace winrt::G3Companion::implementation
             ProgramLoggingToggle().IsEnabled(true);
         }
         if(selected!=BatteryItem()||!m_usageTimer){m_monitoringPopulating=false;return;}
+        if(m_monitoringBusy){
+            MonitoringToggle().IsEnabled(false);
+            StartupToggle().IsEnabled(false);
+            NotificationsToggle().IsEnabled(false);
+            TestNotificationButton().IsEnabled(false);
+            m_monitoringPopulating=false;
+            UpdateUsageTimer();
+            return;
+        }
         auto state=Monitoring::Read(m_monitoringPaths);
         MonitoringToggle().IsOn(state.enabled);
         StartupToggle().IsOn(state.startup);
@@ -488,7 +504,7 @@ namespace winrt::G3Companion::implementation
     }
     bool MainWindow::CanRefreshUsage()
     {
-        return !m_closed && !m_minimized && m_monitoringConfigured && m_usageTimer &&
+        return !m_closed && !m_minimized && !m_monitoringBusy && m_monitoringConfigured && m_usageTimer &&
             Navigation().SelectedItem()==BatteryItem() && MonitoringToggle().IsOn();
     }
     void MainWindow::UpdateUsageTimer()
@@ -608,13 +624,41 @@ namespace winrt::G3Companion::implementation
     }
     void MainWindow::Monitoring_Toggled(IInspectable const&, RoutedEventArgs const&)
     {
-        if(!m_monitoringConfigured || m_monitoringPopulating)return;
-        HRESULT result=Monitoring::SetEnabled(m_monitoringPaths,MonitoringToggle().IsOn());
+        if(!m_monitoringConfigured||m_monitoringPopulating||m_monitoringBusy)return;
+        if(MonitoringToggle().IsOn())
+            RunTrayOperation([](auto const& paths){return Monitoring::SetEnabled(paths,true);},false);
+        else
+            RunTrayOperation([](auto const& paths){return Monitoring::SetEnabled(paths,false);},false);
+    }
+    void MainWindow::StartMonitoringTray()
+    {
+        RunTrayOperation(Monitoring::EnsureTray,true);
+    }
+    void MainWindow::RunTrayOperation(HRESULT (*operation)(Monitoring::Paths const&), bool startup)
+    {
+        m_monitoringBusy=true;
+        UpdateMonitoringControls();
+        auto weak=get_weak();auto queue=DispatcherQueue();
+        try{
+            Windows::System::Threading::ThreadPool::RunAsync([weak,queue,operation,startup,paths=m_monitoringPaths](IAsyncAction const&){
+                HRESULT result;
+                try{result=operation(paths);}
+                catch(...){result=to_hresult();}
+                queue.TryEnqueue([weak,result,startup]{
+                    if(auto self=weak.get();self&&!self->m_closed)self->FinishTrayOperation(result,startup);
+                });
+            });
+        }catch(...){FinishTrayOperation(to_hresult(),startup);}
+    }
+    void MainWindow::FinishTrayOperation(HRESULT result, bool startup)
+    {
+        m_monitoringBusy=false;
         UpdateMonitoringControls();
         if(FAILED(result)){
-            std::wstring text=Localization::Format(Localization::T018,{{L"errorCode",std::to_wstring(static_cast<unsigned>(result))}});
+            std::wstring text=startup?Localization::Get(Localization::T293):Localization::Format(Localization::T018,{{L"errorCode",std::to_wstring(static_cast<unsigned>(result))}});
             MessageBoxW(m_windowHandle,text.c_str(),L"G3 Companion",MB_OK|MB_ICONERROR);
         }
+        if(std::exchange(m_monitoringCloseRequested,false)&&!m_closed)PostMessageW(m_windowHandle,WM_CLOSE,0,0);
     }
     void MainWindow::Startup_Toggled(IInspectable const&, RoutedEventArgs const&)
     {
@@ -702,22 +746,37 @@ namespace winrt::G3Companion::implementation
     {
         SleepValue().Text(Localization::Format(Localization::T020,{{L"minutes",std::to_wstring(m_draft.sleepMinutes)}}));
         DebounceValue().Text(to_hstring(m_draft.debounceMs) + L" ms");
+        UpdateStageRowWidths(RootGrid().ActualWidth()<NarrowStageWidth);
+        const auto count=static_cast<std::size_t>(std::clamp(m_draft.stageCount,1,6));
         for (std::size_t i = 0; i < m_stages.size(); ++i)
         {
             auto& row = m_stages[i];
-            bool narrow = RootGrid().ActualWidth() < 760;
-            row.x.Width(row.splitAxes ? (narrow ? 112 : 134) : (narrow ? 144 : 164));
-            row.y.Width(narrow ? 112 : 134);
-            row.row.Visibility(i < static_cast<std::size_t>(std::clamp(m_draft.stageCount, 1, 6)) ? Visibility::Visible : Visibility::Collapsed);
+            row.row.Visibility(i<count?Visibility::Visible:Visibility::Collapsed);
             row.separator.Visibility(row.row.Visibility());
             row.y.Visibility(row.splitAxes ? Visibility::Visible : Visibility::Collapsed);
             row.xLabel.Visibility(row.splitAxes ? Visibility::Visible : Visibility::Collapsed);
             row.yLabel.Visibility(row.y.Visibility());
-            const bool current=m_liveCurrentStage == static_cast<int>(i + 1);
-            row.label.Text(Localization::Format(Localization::T021,{{L"stage",std::to_wstring(i+1)}}));
-            row.currentIndicator.Visibility(current ? Visibility::Visible : Visibility::Collapsed);
-            Microsoft::UI::Xaml::Automation::AutomationProperties::SetHelpText(row.label,current ? Localization::Get(Localization::T343) : L"");
         }
+    }
+    void MainWindow::UpdateStageRowWidths(bool narrow)
+    {
+        for(auto const& row:m_stages){
+            row.x.Width(row.splitAxes?(narrow?112:134):(narrow?144:164));
+            row.y.Width(narrow?112:134);
+        }
+    }
+    void MainWindow::UpdateCurrentStage(int stage)
+    {
+        if(stage==m_liveCurrentStage)return;
+        const auto setIndicator=[this](int index,bool current){
+            if(index<1||index>static_cast<int>(m_stages.size()))return;
+            auto const& row=m_stages[index-1];
+            row.currentIndicator.Visibility(current?Visibility::Visible:Visibility::Collapsed);
+            Automation::AutomationProperties::SetHelpText(row.label,current?Localization::Get(Localization::T343):L"");
+        };
+        setIndicator(m_liveCurrentStage,false);
+        m_liveCurrentStage=stage;
+        setIndicator(stage,true);
     }
     void MainWindow::UpdateActions()
     {
@@ -804,11 +863,17 @@ namespace winrt::G3Companion::implementation
         if(HandleClockSnapshot(snapshot))return;
         if (m_battery.state != snapshot.status.state) m_completionStatus.clear();
         const bool usageChanged=m_battery.historyRevision!=snapshot.status.historyRevision||m_battery.recorded!=snapshot.status.recorded;
-        m_battery = snapshot.status; UpdateBattery();if(usageChanged)RefreshUsage();
+        const bool batteryChanged=m_battery.state!=snapshot.status.state||m_battery.rawPercent!=snapshot.status.rawPercent||
+            m_battery.sampledAtUtc!=snapshot.status.sampledAtUtc;
+        m_battery=snapshot.status;
+        if(batteryChanged)UpdateBattery();
+        if(usageChanged)RefreshUsage();
+        const bool hadButtonSnapshot=m_hasButtonSnapshot;
         UpdateButtonSnapshot(snapshot);
+        if(!hadButtonSnapshot&&m_hasButtonSnapshot)m_baseline.buttons=m_draft.buttons=m_liveButtons;
         m_statusDetail=snapshot.message;
         if (snapshot.configurationValid || (snapshot.status.state != MouseState::Mode::Unknown && snapshot.status.state != MouseState::Mode::AwaitingBattery)) m_reading = false;
-        if (snapshot.configurationValid) m_liveCurrentStage = snapshot.settings.currentStage;
+        if(snapshot.configurationValid)UpdateCurrentStage(snapshot.settings.currentStage);
         if(snapshot.configurationValid || snapshot.status.state==MouseState::Mode::Offline || snapshot.status.state==MouseState::Mode::Missing){
             m_parameterReadFailureNotified=false;
             if(m_parameterReadFailureDialog)m_parameterReadFailureDialog.Hide();
@@ -837,11 +902,12 @@ namespace winrt::G3Companion::implementation
         else if (snapshot.configurationValid && !m_dirty && !m_applying)
         {
             // Equal numeric values can still have edited NumberBox text that needs normalization.
+            m_draft.currentStage=snapshot.settings.currentStage;
             const bool populate = !m_loaded || m_editorChangedSincePopulate || !ManagerBackend::Equals(m_draft, snapshot.settings);
             m_baseline = snapshot.settings; m_draft = m_baseline; m_loaded = true;
             if (populate) Populate();
         }
-        UpdateStatus(); UpdateStageRows(); UpdateButtonLabels(); UpdateActions();
+        UpdateStatus(); UpdateButtonLabels(); UpdateActions();
         if(ShouldPromptParameterReadFailure(snapshot))PromptParameterReadFailure();
     }
 
@@ -912,8 +978,9 @@ namespace winrt::G3Companion::implementation
 
     void MainWindow::UpdateBatteryLayout(bool expanded)
     {
+        if(m_batteryExpanded==expanded)return;
+        m_batteryExpanded=expanded;
         // Anchor the battery to the full pane width outside NavigationView's footer clipping.
-        const bool compactCharging=!expanded && m_battery.state==MouseState::Mode::Charging;
         // Expanded text height: title 18 + number 36 - spacing adjustment 2 = 52 DIP.
         const double contentHeight=expanded ? 52 : 32;
         BatteryHost().Width(expanded ? 180 : 48);
@@ -943,18 +1010,30 @@ namespace winrt::G3Companion::implementation
         BatteryPanel().RowDefinitions().GetAt(0).Height(StarLength());
         BatteryPanel().RowDefinitions().GetAt(1).Height(AutoLength());
         BatteryTextStack().Margin({0,0,0,0});
-        BatteryTextStack().Visibility(compactCharging ? Visibility::Collapsed : Visibility::Visible);
         BatteryTitle().Visibility(expanded ? Visibility::Visible : Visibility::Collapsed);
         BatteryNumber().FontSize(expanded ? 32 : 12);
         BatteryNumber().LineHeight(expanded ? 36 : 16);
         BatteryNumber().Margin(expanded ? Thickness{0,-2,0,0} : Thickness{0,0,0,0});
         BatteryNumber().HorizontalAlignment(expanded ? HorizontalAlignment::Right : HorizontalAlignment::Center);
         BatteryNumber().TextAlignment(expanded ? TextAlignment::Right : TextAlignment::Center);
-        BatteryNumber().Foreground(RootGrid().Resources().Lookup(box_value(expanded ? L"ExpandedBatteryTextBrush" : L"CompactBatteryTextBrush")).as<Brush>());
+        UpdateBatteryTextBrush();
+        UpdateBatteryNumber();
+        UpdateBatteryGeometry();
+    }
+
+    void MainWindow::UpdateBatteryTextBrush()
+    {
+        BatteryNumber().Foreground(RootGrid().Resources().Lookup(box_value(*m_batteryExpanded?L"ExpandedBatteryTextBrush":L"CompactBatteryTextBrush")).as<Brush>());
+    }
+
+    void MainWindow::UpdateBatteryNumber()
+    {
+        const bool expanded=*m_batteryExpanded;
+        const bool compactCharging=!expanded&&m_battery.state==MouseState::Mode::Charging;
+        BatteryTextStack().Visibility(compactCharging?Visibility::Collapsed:Visibility::Visible);
         const int percent = MouseState::RelativePercent(m_battery.rawPercent);
         const bool visible = MouseState::ShowPercent(m_battery.state) && percent >= 0;
         BatteryNumber().Text(visible ? to_hstring(percent) + (expanded ? L"%" : L"") : hstring(expanded ? L"--%" : L"--"));
-        UpdateBatteryGeometry();
     }
 
     void MainWindow::UpdateBatteryGeometry()
@@ -984,7 +1063,7 @@ namespace winrt::G3Companion::implementation
         Windows::UI::Color color = gray;
         if (m_battery.state == MouseState::Mode::Wireless)
             color = percent <= 10 ? Windows::UI::Color{ 255,228,92,92 } : percent <= 20 ? Windows::UI::Color{ 255,216,149,36 } : green;
-        UpdateBatteryLayout(RootGrid().ActualWidth() >= 900);
+        UpdateBatteryNumber();
         BatteryLightning().Visibility(charging ? Visibility::Visible : Visibility::Collapsed);
         if(!m_batteryLightningBrush){
             m_batteryLightningBrush=SolidColorBrush(green);BatteryLightning().Fill(m_batteryLightningBrush);

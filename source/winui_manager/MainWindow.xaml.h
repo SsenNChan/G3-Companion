@@ -41,6 +41,7 @@ namespace winrt::G3Companion::implementation
         void Notifications_Toggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void TestNotification_Click(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ConfigureMonitoring(Monitoring::Paths const& paths);
+        void StartMonitoringTray();
         void UsageChart_SizeChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::SizeChangedEventArgs const&);
 
     private:
@@ -126,6 +127,11 @@ namespace winrt::G3Companion::implementation
         bool m_buttonsLoaded=false,m_hasButtonSnapshot=false,m_buttonsCurrentValid=false;
         winrt::hstring m_buttonsReadMessage;
         Microsoft::UI::Xaml::Controls::MenuFlyout m_buttonFlyout{nullptr};
+        Microsoft::UI::Xaml::Controls::MenuFlyoutSubItem m_buttonMacroMenu{nullptr};
+        std::vector<Microsoft::UI::Xaml::Controls::MenuFlyoutSubItem> m_buttonMenuSections;
+        std::vector<std::pair<ManagerBackend::ButtonCode,Microsoft::UI::Xaml::Controls::ToggleMenuFlyoutItem>> m_buttonMappingItems;
+        std::vector<Microsoft::UI::Xaml::Controls::ToggleMenuFlyoutItem> m_buttonMacroItems;
+        bool m_buttonMacroMenuDirty=true;
         std::size_t m_menuButton=0;
         Microsoft::UI::Xaml::Controls::ContentDialog m_buttonResetDialog{nullptr};
         Microsoft::UI::Xaml::Controls::ProgressBar m_buttonResetProgress{nullptr};
@@ -142,6 +148,7 @@ namespace winrt::G3Companion::implementation
         Microsoft::UI::Xaml::Controls::ContentDialog m_parameterReadFailureDialog{nullptr};
         Monitoring::Paths m_monitoringPaths;
         bool m_monitoringConfigured=false,m_monitoringPopulating=false;
+        bool m_monitoringBusy=false,m_monitoringCloseRequested=false;
         BatteryUsage::Report m_usage;
         std::shared_ptr<BatteryUsage::Reader> m_usageReader;
         bool m_usageLoading=false,m_usageReloadRequested=false,m_minimized=false;
@@ -162,6 +169,7 @@ namespace winrt::G3Companion::implementation
         Windows::UI::Composition::Compositor m_systemCompositor{nullptr};
         Windows::UI::Composition::CompositionColorBrush m_transparentBackdropBrush{nullptr};
         Microsoft::UI::Xaml::Media::SolidColorBrush m_batteryLightningBrush{nullptr}, m_batteryProgressBrush{nullptr};
+        std::optional<bool> m_batteryExpanded;
         float m_batteryGeometrySize = 0;
         int m_liveCurrentStage = 0;
         std::function<void(ManagerBackend::Settings const&, ManagerBackend::Settings const&, ManagerBackend::ApplyMode)> m_applyHandler;
@@ -246,6 +254,7 @@ namespace winrt::G3Companion::implementation
         void CreateButtonRows();
         void UpdateButtonSnapshot(ManagerBackend::Snapshot const& snapshot);
         void UpdateButtonLabels(bool force=false);
+        void CreateButtonMenu();
         void PopulateButtonMenu();
         void SelectButtonFunction(ManagerBackend::ButtonCode const& code);
         Microsoft::UI::Xaml::Controls::ContentDialog CreateButtonResetDialog();
@@ -256,6 +265,8 @@ namespace winrt::G3Companion::implementation
         void CancelButtonReset();
         void ResetButtonMappings();
         void UpdateMonitoringControls();
+        void RunTrayOperation(HRESULT (*operation)(Monitoring::Paths const&), bool startup);
+        void FinishTrayOperation(HRESULT result, bool startup);
         void InitializeButtonsPage();
         void InitializeBatteryPage();
         void CreateUsageChart();
@@ -276,8 +287,12 @@ namespace winrt::G3Companion::implementation
         bool ReadDraft(std::wstring& message);
         void UpdateActions();
         void UpdateStageRows();
+        void UpdateStageRowWidths(bool narrow);
+        void UpdateCurrentStage(int stage);
         void UpdateBattery();
         void UpdateBatteryLayout(bool expanded);
+        void UpdateBatteryNumber();
+        void UpdateBatteryTextBrush();
         void UpdateBatteryGeometry();
         void ShowColorPicker(std::size_t index);
         Windows::Foundation::IAsyncAction ConfirmClose();

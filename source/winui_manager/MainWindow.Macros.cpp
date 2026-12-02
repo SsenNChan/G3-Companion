@@ -117,7 +117,8 @@ namespace winrt::G3Companion::implementation {
         }
     }
     void MainWindow::RefreshMacroMenus(){
-        if(m_buttonFlyout)m_buttonFlyout.Hide();for(auto const& selector:m_buttonSelectors)if(selector)if(auto menu=selector.Flyout().try_as<MenuFlyout>())menu.Items().Clear();
+        if(m_buttonFlyout)m_buttonFlyout.Hide();
+        m_buttonMacroMenuDirty=true;
     }
     std::array<bool,6> MainWindow::BoundMacroSlots(MacroEditor::Profile const& profile){
         std::array<bool,6> slots{};

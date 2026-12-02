@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include "history.h"
 #include "alpha_device.h"
@@ -29,6 +30,7 @@ struct Snapshot {
     Device::Result status;
     Settings settings;
     bool buttonsValid=false;
+    bool buttonsReading=false;
     std::shared_ptr<const std::vector<MacroConfiguration>> macros=EmptyMacros;
     bool configurationValid=false;
     bool parameterReadFailed=false;
@@ -43,7 +45,7 @@ struct Snapshot {
 namespace Detail {
 constexpr DWORD PollInterval=600000;
 inline HANDLE stopEvent=nullptr,refreshEvent=nullptr,applyEvent=nullptr,worker=nullptr;
-enum RefreshRequest : unsigned { RefreshConfiguration=1, RefreshTopology=2, RefreshMacroView=4 };
+enum RefreshRequest : unsigned { RefreshConfiguration=1, RefreshTopology=2, RefreshMacroView=4, RefreshMacroStorage=8 };
 inline std::atomic<unsigned> refreshRequests{0};
 inline std::atomic<bool> macroViewActive{false};
 inline void RequestRefresh(unsigned request){
@@ -249,17 +251,13 @@ inline bool RunClockCalibration(HANDLE device,std::wstring const& devicePath,std
     if(!WriteCalibrationMacros(device,backup.macros,error)||!WriteCalibrationMapping(device,write,error))return false;
     if(!DeleteFileW(recovery.c_str())){error=GetLastError();return false;}error=0;return true;
 }
-inline std::vector<MacroConfiguration> ReadMacroConfigurations(HANDLE device,const ButtonMappings& buttons,
-    const std::vector<MacroConfiguration>& known,const MacroStorage* verified=nullptr){
+inline std::vector<MacroConfiguration> ResolveMacroConfigurations(const ButtonMappings& buttons,
+    const std::vector<MacroConfiguration>& known,const MacroStorage* readback){
     auto configurations=known;
     for(const auto& code:buttons)if(code[0]==3&&std::none_of(configurations.begin(),configurations.end(),
         [&](const auto& configuration){return configuration.binding==code;}))configurations.push_back({UnknownButtonName(code),code});
-    if(configurations.empty())return configurations;
-
-    MacroStorage readback{};
-    DWORD error=0;
-    if(!verified&&!ReadMacroStorage(device,readback,error))return configurations;
-    const auto& storage=verified?*verified:readback;
+    if(!readback)return configurations;
+    const auto& storage=*readback;
     configurations.erase(std::remove_if(configurations.begin(),configurations.end(),[&](const auto& configuration){
         std::string name;
         return !MacroNameBytes(storage,configuration.binding[3],name)&&
@@ -299,6 +297,11 @@ inline DWORD RunSession() {
     ULONGLONG nextPoll=GetTickCount64()+PollInterval;
     ULONGLONG nextConfigurationRetry=MAXULONGLONG;
     unsigned configurationRetryCount=0;
+    std::optional<MacroStorage> macroReadback;
+    auto clearMacros=[&](){
+        macroReadback.reset();
+        snapshot.macros=EmptyMacros;
+    };
     auto cancelInput=[&](){
         if(pending){
             DWORD count=0;CancelIoEx(device.value,&input);
@@ -309,6 +312,7 @@ inline DWORD RunSession() {
                 if(event==MouseState::Event::Offline){
                     batteryWait.Observe(event,GetTickCount64());onlineRefreshRequested=false;
                     mouseOnline=false;identityReady=false;snapshot.configurationValid=false;snapshot.buttonsValid=false;
+                    clearMacros();
                     snapshot.status.state=MouseState::Mode::Offline;snapshot.status.error=0;nextConfigurationRetry=MAXULONGLONG;
                     recorder.Record(snapshot.status);
                 }else if(event==MouseState::Event::Online && !mouseOnline){
@@ -329,13 +333,14 @@ inline DWORD RunSession() {
         inputBytes.fill(0);ResetEvent(inputEvent.value);input={};input.hEvent=inputEvent.value;DWORD count=0;
         const BOOL ok=ReadFile(device.value,inputBytes.data(),static_cast<DWORD>(inputBytes.size()),&count,&input);
         if(ok||GetLastError()==ERROR_IO_PENDING){pending=true;if(ok)SetEvent(inputEvent.value);}
-        else{batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=GetLastError();Publish(snapshot,true);device.reset();}
+        else{batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=GetLastError();clearMacros();Publish(snapshot,true);device.reset();}
     };
-    auto refreshMacros=[&](const MacroStorage* verified=nullptr){
-        auto macros=ReadMacroConfigurations(device.value,snapshot.settings.buttons,*snapshot.macros,verified);
+    auto updateMacroConfigurations=[&](){
+        auto macros=ResolveMacroConfigurations(snapshot.settings.buttons,*snapshot.macros,macroReadback?&*macroReadback:nullptr);
         if(macros!=*snapshot.macros)snapshot.macros=std::make_shared<const std::vector<MacroConfiguration>>(std::move(macros));
     };
-    auto readConfiguration=[&](bool reloadMacros){
+    auto readConfiguration=[&](){
+        const bool hadConfiguration=snapshot.configurationValid;
         const auto previousButtons=snapshot.settings.buttons;
         const bool hadButtons=snapshot.buttonsValid;
         snapshot.buttonsValid=false;
@@ -343,9 +348,15 @@ inline DWORD RunSession() {
         if(ReadParameters(device.value,report,settings,error,message)){
             snapshot.settings=settings;snapshot.configurationValid=true;snapshot.parameterReadFailed=false;
             snapshot.error=0;snapshot.message.clear();
+            if(!hadConfiguration){
+                Snapshot parameters=snapshot;
+                parameters.buttonsReading=true;
+                Publish(parameters);
+            }
             snapshot.buttonsValid=ReadMappings(device.value,report,snapshot.settings.buttons,error,message);
             if(snapshot.buttonsValid){
-                if(reloadMacros||!hadButtons||previousButtons!=snapshot.settings.buttons)refreshMacros();
+                if(!hadButtons||previousButtons!=snapshot.settings.buttons)updateMacroConfigurations();
+                if(macroViewActive.load()&&!macroReadback&&!snapshot.macros->empty())RequestRefresh(RefreshMacroView);
             }else{snapshot.error=error;snapshot.message=message;}
         }else{snapshot.parameterReadFailed=true;snapshot.error=error;snapshot.message=message;}
     };
@@ -361,7 +372,7 @@ inline DWORD RunSession() {
             batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=error;snapshot.message=message;return false;
         }
         identityReady=online;mouseOnline=online;snapshot.status.error=0;
-        if(!online){batteryWait.Reset();snapshot.status.state=MouseState::Mode::Offline;snapshot.configurationValid=false;snapshot.buttonsValid=false;return false;}
+        if(!online){batteryWait.Reset();snapshot.status.state=MouseState::Mode::Offline;snapshot.configurationValid=false;snapshot.buttonsValid=false;clearMacros();return false;}
         batteryWait.ConfirmOnline();
         if(batteryWait.Waiting())snapshot.status.state=MouseState::Mode::AwaitingBattery;
         else if(snapshot.status.state!=MouseState::Mode::Charging)snapshot.status.state=MouseState::Mode::Wireless;
@@ -373,7 +384,7 @@ inline DWORD RunSession() {
         if(QueryByte(device.value,{9,12,9,1,1,0,1,0},battery,error))Device::SetBattery(snapshot.status,battery);
         else{snapshot.status.error=error;snapshot.message=Localization::Get(Localization::T308);}
     };
-    auto refresh=[&](bool queryOnRefresh,bool reloadMacros,bool changed){
+    auto refresh=[&](bool queryOnRefresh,bool changed,bool reloadMacros){
         // Pause vendor Input while this handle performs Feature transactions.
         cancelInput();FeatureInputGuard<decltype(beginInput)> resumeInput{beginInput};
         // A queued online notification can be drained by cancellation above.
@@ -383,13 +394,15 @@ inline DWORD RunSession() {
         std::wstring receiver,wirePath;DWORD error=0;
         if(changed){device.reset();batteryWait.Reset();identityReady=false;identifierAttempted=false;}
         const bool rescan=changed||device.value==INVALID_HANDLE_VALUE||snapshot.status.state==MouseState::Mode::Error;
+        if(rescan){clearMacros();snapshot.buttonsValid=false;}
+        else if(reloadMacros)macroReadback.reset();
         if(!rescan){if(wired)wirePath=activePath;else receiver=activePath;}
         if(rescan&&!Enumerate(receiver,wirePath,error)){
             snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=error;snapshot.configurationValid=false;snapshot.buttonsValid=false;
             snapshot.message=Localization::Get(Localization::T309);cancelInput();device.reset();batteryWait.Reset();identityReady=false;Publish(snapshot,true);return;
         }
         wired=!wirePath.empty();const std::wstring path=wired?wirePath:receiver;
-        if(path!=activePath){device.reset();batteryWait.Reset();identityReady=false;identifierAttempted=false;mouseOnline=false;snapshot.configurationValid=false;snapshot.buttonsValid=false;snapshot.macros=EmptyMacros;activePath=path;}
+        if(path!=activePath){device.reset();batteryWait.Reset();identityReady=false;identifierAttempted=false;mouseOnline=false;snapshot.configurationValid=false;snapshot.buttonsValid=false;activePath=path;}
         if(path.empty()){
             batteryWait.Reset();snapshot.status.state=MouseState::Mode::Missing;snapshot.configurationValid=false;snapshot.buttonsValid=false;Publish(snapshot,true);return;
         }
@@ -411,14 +424,14 @@ inline DWORD RunSession() {
                 batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=error;snapshot.message=Localization::Get(Localization::T307);
                 Publish(snapshot,true);return;
             }
-            if(connection==0){batteryWait.Reset();identityReady=false;mouseOnline=false;snapshot.status.state=MouseState::Mode::Offline;snapshot.configurationValid=false;snapshot.buttonsValid=false;Publish(snapshot,true);return;}
+            if(connection==0){batteryWait.Reset();identityReady=false;mouseOnline=false;snapshot.status.state=MouseState::Mode::Offline;snapshot.configurationValid=false;snapshot.buttonsValid=false;clearMacros();Publish(snapshot,true);return;}
             if(connection!=1){
                 batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=ERROR_INVALID_DATA;
                 snapshot.message=Localization::Get(Localization::T311);Publish(snapshot,true);return;
             }
             batteryWait.ConfirmOnline();mouseOnline=true;
         }
-        readConfiguration(reloadMacros||rescan);
+        readConfiguration();
         // Enable editing as soon as the parameters arrive, before querying battery.
         if(!snapshot.parameterReadFailed){Publish(snapshot);if(queryOnRefresh)queryBattery();}
         Publish(snapshot,true);
@@ -430,12 +443,13 @@ inline DWORD RunSession() {
         if(configurationRetryCount==2){
             // Rebuild the computer-side interface once after a failed direct parameter retry.
             cancelInput();device.reset();identityReady=false;
+            clearMacros();snapshot.buttonsValid=false;
             device.reset(CreateFileW(activePath.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,
                 OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
             if(device.value==INVALID_HANDLE_VALUE){batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=GetLastError();Publish(snapshot,true);return;}
         }
         if(!wired && !identityReady && !identify()){Publish(snapshot,true);return;}
-        readConfiguration(true);
+        readConfiguration();
         if(!snapshot.parameterReadFailed){Publish(snapshot);if(queryBatteryAfterConfigurationRetry)queryBattery();}
         Publish(snapshot,true);
     };
@@ -450,6 +464,7 @@ inline DWORD RunSession() {
             snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=error;snapshot.message=Localization::Get(Localization::T307);
         }else if(connection==0){
             batteryWait.Reset();mouseOnline=false;identityReady=false;snapshot.configurationValid=false;snapshot.buttonsValid=false;
+            clearMacros();
             nextConfigurationRetry=MAXULONGLONG;snapshot.status.state=MouseState::Mode::Offline;snapshot.status.error=0;
         }else if(connection!=1){
             snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=ERROR_INVALID_DATA;
@@ -465,7 +480,11 @@ inline DWORD RunSession() {
         if(mode==ApplyMode::PrepareClockCalibration||mode==ApplyMode::RestoreClockCalibration){
             snapshot.operationFinished=false;Snapshot result=snapshot;result.calibrationOperation=mode;
             if(device.value==INVALID_HANDLE_VALUE||snapshot.status.state==MouseState::Mode::Offline||snapshot.status.state==MouseState::Mode::Missing){result.error=ERROR_DEVICE_NOT_CONNECTED;}
-            else result.calibrationSucceeded=RunClockCalibration(device.value,activePath,recoveryPath,mode,result.error,result.message);
+            else{
+                clearMacros();
+                result.calibrationSucceeded=RunClockCalibration(device.value,activePath,recoveryPath,mode,result.error,result.message);
+                result.macros=snapshot.macros;
+            }
             snapshot.calibrationRecoveryPending=GetFileAttributesW(recoveryPath.c_str())!=INVALID_FILE_ATTRIBUTES;result.calibrationRecoveryPending=snapshot.calibrationRecoveryPending;Publish(result);if(result.calibrationSucceeded&&mode==ApplyMode::RestoreClockCalibration)RequestRefresh(RefreshConfiguration);return;
         }
         if(snapshot.calibrationRecoveryPending){snapshot.error=ERROR_BUSY;snapshot.message=Localization::Get(Localization::T312);Publish(snapshot);return;}
@@ -476,6 +495,7 @@ inline DWORD RunSession() {
         // Input resumes after this serial Feature transaction completes.
         ParameterReport fresh,write,reply,mappingFresh,mappingWrite;Settings freshSettings=snapshot.settings,expected,verified;
         ButtonMappings expectedButtons{};DWORD error=0;std::wstring message;
+        const auto previousButtons=snapshot.settings.buttons;
         if(!ReadParameters(device.value,fresh,freshSettings,error,message)){
             snapshot.error=error;snapshot.message=Localization::Format(Localization::T314,{{L"details",message}});Publish(snapshot);return;
         }
@@ -503,6 +523,9 @@ inline DWORD RunSession() {
             snapshot.error=ERROR_INVALID_DATA;snapshot.message=message;Publish(snapshot);return;
         }
         if(macrosEdited&&macroWrite!=macroFresh){
+            clearMacros();
+            updateMacroConfigurations();
+            if(macroViewActive.load()&&!snapshot.macros->empty())RequestRefresh(RefreshMacroView);
             for(std::uint8_t page=0;page<8;++page){ParameterReport report{};report[0]=9;report[2]=3;report[4]=8;report[5]=page;report[7]=2;
                 std::copy_n(macroWrite.begin()+page*512,512,report.begin()+8);report[1]=ParameterChecksum(report);
                 if(!HidD_SetFeature(device.value,report.data(),static_cast<ULONG>(report.size()))){snapshot.error=GetLastError();snapshot.message=Localization::Get(Localization::T316);Publish(snapshot);return;}
@@ -514,9 +537,13 @@ inline DWORD RunSession() {
                 if(!ReadMatchingFeature(device.value,query,length,error,[&](const auto& response,DWORD count){return ValidateMacroPage(response,count,page);})||
                     !std::equal(macroWrite.begin()+page*512,macroWrite.begin()+(page+1)*512,query.begin()+8)){
                     snapshot.error=error?error:ERROR_INVALID_DATA;snapshot.message=Localization::Get(Localization::T318);
-                    refreshMacros();Publish(snapshot);return;
+                    Publish(snapshot);return;
                 }
             }
+        }
+        if(macrosEdited){
+            macroReadback=macroWrite;
+            updateMacroConfigurations();
         }
         if(!EqualParameterPayload(write,fresh)){
             const BOOL sent=HidD_SetFeature(device.value,write.data(),static_cast<ULONG>(write.size()));
@@ -543,7 +570,7 @@ inline DWORD RunSession() {
                 snapshot.message=Localization::Get(Localization::T322);Publish(snapshot);return;
             }
         }
-        if(snapshot.buttonsValid)refreshMacros(macrosEdited?&macroWrite:nullptr);
+        if(snapshot.buttonsValid&&previousButtons!=snapshot.settings.buttons)updateMacroConfigurations();
         if(!resettingButtons){
             if(clockEdited&&!ClockCompensation::Save(settingsPath,{draft.clockCompensationEnabled,draft.clockCompensationFactor})){
                 snapshot.error=GetLastError();snapshot.message=Localization::Get(Localization::T323);Publish(snapshot);return;
@@ -565,10 +592,16 @@ inline DWORD RunSession() {
         if(wait==WAIT_TIMEOUT||wait==WAIT_OBJECT_0+1){
             const unsigned request=wait==WAIT_OBJECT_0+1?refreshRequests.exchange(0):0;
             if(wait==WAIT_OBJECT_0+1&&!(request&RefreshConfiguration)){
-                if((request&RefreshMacroView)&&macroViewActive.load()&&snapshot.buttonsValid&&!snapshot.macros->empty()&&device.value!=INVALID_HANDLE_VALUE){
+                if((request&RefreshMacroView)&&macroViewActive.load()&&snapshot.buttonsValid&&!macroReadback&&!snapshot.macros->empty()&&device.value!=INVALID_HANDLE_VALUE){
                     cancelInput();FeatureInputGuard<decltype(beginInput)> resumeInput{beginInput};
                     if(snapshot.operationFinished)ClearOperation(snapshot);
-                    if(snapshot.buttonsValid)refreshMacros();
+                    if(snapshot.buttonsValid){
+                        MacroStorage storage{};DWORD error=0;
+                        if(ReadMacroStorage(device.value,storage,error)){
+                            macroReadback=std::move(storage);
+                            updateMacroConfigurations();
+                        }
+                    }
                     Publish(snapshot,true);
                     if(onlineRefreshRequested)RequestRefresh(RefreshConfiguration);
                 }
@@ -578,7 +611,7 @@ inline DWORD RunSession() {
             if(request||refreshTime>=nextPoll)configurationRetryCount=0;
             if(!request&&refreshTime<nextPoll&&device.value!=INVALID_HANDLE_VALUE)retryConfiguration();
             else{
-                refresh(!onlineRefreshRequested,request||macroViewActive.load(),(request&RefreshTopology)!=0);
+                refresh(!onlineRefreshRequested,(request&RefreshTopology)!=0,(request&RefreshMacroStorage)!=0);
                 nextPoll=GetTickCount64()+PollInterval;
             }
             const bool retry=(!snapshot.configurationValid||!snapshot.buttonsValid)&&device.value!=INVALID_HANDLE_VALUE&&
@@ -589,7 +622,7 @@ inline DWORD RunSession() {
         else if(wait==WAIT_OBJECT_0+2)apply();
         else if(wait==WAIT_OBJECT_0+3){
             DWORD count=0;const BOOL ok=GetOverlappedResult(device.value,&input,&count,FALSE);pending=false;ClearOperation(snapshot);
-            if(!ok){batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=GetLastError();Publish(snapshot,true);device.reset();continue;}
+            if(!ok){batteryWait.Reset();snapshot.status.state=MouseState::Mode::Error;snapshot.status.error=GetLastError();clearMacros();Publish(snapshot,true);device.reset();continue;}
             const auto event=MouseState::ParseInput(inputBytes.data(),count);
             Device::RecordInput(event,inputBytes[3],count);
             if(!wired&&event==MouseState::Event::Online){
@@ -602,6 +635,7 @@ inline DWORD RunSession() {
             }else if(!wired&&event==MouseState::Event::Offline){
                 batteryWait.Observe(event,GetTickCount64());onlineRefreshRequested=false;
                 mouseOnline=false;identityReady=false;nextConfigurationRetry=MAXULONGLONG;
+                clearMacros();
                 snapshot.configurationValid=false;snapshot.buttonsValid=false;
                 snapshot.status.state=MouseState::Mode::Offline;snapshot.status.error=0;Publish(snapshot,true);
             }else if(!wired&&(event==MouseState::Event::Battery||event==MouseState::Event::Power)){
@@ -644,7 +678,7 @@ inline bool Start(HWND target,UINT resultMessage,const std::wstring& directory,c
     SetLastError(error);return false;
 }
 inline void Refresh(bool topologyChanged=false){
-    Detail::RequestRefresh(Detail::RefreshConfiguration|(topologyChanged?Detail::RefreshTopology:0));
+    Detail::RequestRefresh(Detail::RefreshConfiguration|(topologyChanged?Detail::RefreshTopology:Detail::RefreshMacroStorage));
 }
 inline void SetMacroViewActive(bool active){
     if(Detail::macroViewActive.exchange(active)!=active&&active)Detail::RequestRefresh(Detail::RefreshMacroView);
